@@ -1,0 +1,24 @@
+RewriteEngine On
+
+# DBファイル・設定ファイル・PHPヘルパーへの直接アクセスを拒否
+<FilesMatch "\.(sqlite|sqlite-journal|sqlite-wal|sqlite-shm|sql|db)$">
+    Require all denied
+</FilesMatch>
+<FilesMatch "^(config|config\.sample|auth|db|helpers)\.php$">
+    Require all denied
+</FilesMatch>
+# ログイン試行記録ファイル（先頭ドットのファイル全般も保護）
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+# /api/...  →  index.php にルーティング
+RewriteRule ^api(/.*)?$ index.php [QSA,L]
+
+# ディレクトリ直アクセス →  index.html（SPA本体）
+DirectoryIndex index.html
+
+# 存在しないパスは index.html (SPA) に。ただし .php ファイルはそのまま実行させる。
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]

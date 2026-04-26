@@ -1,0 +1,85 @@
+# ============================================================
+# 機密情報を含むファイル（絶対にコミットしない）
+# ============================================================
+
+# パスワードハッシュが含まれる設定ファイル
+config.php
+
+# SQLiteデータベース本体と関連ファイル
+tracker.sqlite
+tracker.sqlite-journal
+tracker.sqlite-wal
+tracker.sqlite-shm
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# ログイン失敗回数を記録するファイル
+.login_attempts.json
+
+# ============================================================
+# OS・エディタ固有ファイル
+# ============================================================
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Linux
+*~
+.directory
+.Trash-*
+
+# ============================================================
+# エディタ・IDE
+# ============================================================
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# JetBrains IDE
+.idea/
+*.iml
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Vim / Emacs
+*.swp
+*.swo
+*~
+\#*\#
+.\#*
+
+# ============================================================
+# 一時ファイル・ログ
+# ============================================================
+
+*.log
+*.tmp
+*.bak
+*.orig
+
+# PHPのエラーログ
+error_log
+php_error.log
+
+# ============================================================
+# パッケージマネージャ（将来Node.js等を使う場合に備えて）
+# ============================================================
+
+node_modules/
+vendor/
+package-lock.json
+composer.lock

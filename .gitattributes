@@ -1,0 +1,38 @@
+# 自動判別をデフォルトに
+* text=auto eol=lf
+
+# テキストファイルは LF で統一
+*.php       text eol=lf
+*.html      text eol=lf
+*.css       text eol=lf
+*.js        text eol=lf
+*.jsx       text eol=lf
+*.json      text eol=lf
+*.md        text eol=lf
+*.sql       text eol=lf
+*.txt       text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+.htaccess   text eol=lf
+.gitignore  text eol=lf
+.gitattributes text eol=lf
+
+# Windowsバッチファイルは CRLF を維持
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+# バイナリファイル
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.gif       binary
+*.ico       binary
+*.sqlite    binary
+*.zip       binary
+*.gz        binary
+*.pdf       binary
+
+# GitHub上で言語統計に含めない/差分非表示にする
+package-lock.json -diff
+*.min.js linguist-generated
+*.min.css linguist-generated

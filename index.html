@@ -1,0 +1,2332 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TimeTracker</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body, #root { height: 100%; margin: 0; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif; }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body class="bg-slate-50">
+<div id="root"></div>
+
+<script type="text/babel" data-type="module">
+const { useState, useEffect, useMemo } = React;
+
+// 同一ディレクトリのAPIに相対で当てる
+const API_BASE = './api';
+
+// ============================================================
+// ユーティリティ
+// ============================================================
+const fmtDuration = (sec) => {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+};
+const fmtDurationShort = (sec) => {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+};
+// 10進数表記（例: 5400秒 → "1.50h"）
+const fmtDecimal = (sec) => {
+  const hours = Math.max(0, sec) / 3600;
+  return `${hours.toFixed(2)}h`;
+};
+const fmtTime = (iso) => {
+  if (!iso) return '--:--';
+  return new Date(iso).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+};
+const fmtDate = (iso) => {
+  return new Date(iso).toLocaleDateString('ja-JP', { month: 'short', day: 'numeric', weekday: 'short' });
+};
+const isoDay = (d) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+// 入力用: Date → "HH:MM"
+const toTimeInput = (d) => {
+  if (!d) return '';
+  const dt = d instanceof Date ? d : new Date(d);
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+};
+// 入力用: Date → "YYYY-MM-DD"（ローカルタイムゾーン基準）
+const toDateInput = (d) => {
+  if (!d) return '';
+  const dt = d instanceof Date ? d : new Date(d);
+  return isoDay(dt);
+};
+
+// 時刻テキストを {h, m} にパース。受け付ける形式:
+//   "9:00", "09:00", "9:5", "0930", "930", "9", "9.30", "9-30", "9:00 AM", "9:00pm", "13:45"
+// パース不能なら null
+const parseTimeInput = (raw) => {
+  if (!raw) return null;
+  let s = String(raw).trim().toLowerCase().replace(/[\s　]+/g, '');
+  // AM/PM判定
+  let ampm = null;
+  if (s.endsWith('am') || s.endsWith('a.m.') || s.endsWith('a')) { ampm = 'am'; s = s.replace(/a\.?m?\.?$/, ''); }
+  else if (s.endsWith('pm') || s.endsWith('p.m.') || s.endsWith('p')) { ampm = 'pm'; s = s.replace(/p\.?m?\.?$/, ''); }
+
+  let h = null, m = 0;
+  // セパレータあり
+  const mWithSep = s.match(/^(\d{1,2})[:.\-ー時](\d{1,2})分?$/);
+  if (mWithSep) {
+    h = parseInt(mWithSep[1], 10);
+    m = parseInt(mWithSep[2], 10);
+  } else if (/^\d{3,4}$/.test(s)) {
+    // "930" → 9:30, "0930" → 9:30, "1345" → 13:45
+    const pad = s.padStart(4, '0');
+    h = parseInt(pad.slice(0, 2), 10);
+    m = parseInt(pad.slice(2), 10);
+  } else if (/^\d{1,2}$/.test(s)) {
+    // "9" → 9:00
+    h = parseInt(s, 10);
+    m = 0;
+  } else {
+    return null;
+  }
+
+  if (ampm === 'pm' && h < 12) h += 12;
+  if (ampm === 'am' && h === 12) h = 0;
+
+  if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return { h, m };
+};
+
+// 日付テキストを Date(ローカル0時) にパース。受け付ける形式:
+//   "2026-04-24", "2026/4/24", "2026.4.24", "4/24"（今年）, "4-24", "4月24日"
+// パース不能なら null
+const parseDateInput = (raw) => {
+  if (!raw) return null;
+  const s = String(raw).trim()
+    .replace(/[年月]/g, '-')
+    .replace(/日$/, '')
+    .replace(/[\/.]/g, '-');
+  const parts = s.split('-').filter(Boolean).map(p => parseInt(p, 10));
+  if (parts.some(isNaN)) return null;
+
+  let y, mo, d;
+  if (parts.length === 3) {
+    [y, mo, d] = parts;
+  } else if (parts.length === 2) {
+    y = new Date().getFullYear();
+    [mo, d] = parts;
+  } else {
+    return null;
+  }
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return dt;
+};
+
+// 日付(YYYY-MM-DD または Date) と時刻("HH:MM") を組み合わせて ISO 文字列にする
+const combineDateTime = (dateInput, timeInput) => {
+  const date = dateInput instanceof Date ? dateInput : parseDateInput(dateInput);
+  const time = parseTimeInput(timeInput);
+  if (!date || !time) return null;
+  const dt = new Date(date.getFullYear(), date.getMonth(), date.getDate(), time.h, time.m, 0, 0);
+  return dt.toISOString();
+};
+
+// ============================================================
+// APIクライアント
+const api = (() => {
+  const req = async (path, opts = {}) => {
+    const res = await fetch(API_BASE + path, {
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin', // セッションCookieを送信
+      ...opts,
+    });
+    if (res.status === 401) {
+      // 未認証 → ログイン画面へ
+      const next = encodeURIComponent(window.location.pathname + window.location.search);
+      window.location.href = 'login.php?next=' + next;
+      throw new Error('認証が必要です');
+    }
+    if (res.status === 503) {
+      // 未セットアップの可能性 → setup.php
+      try {
+        const body = await res.clone().json();
+        if (body.code === 'setup_required') {
+          window.location.href = 'setup.php';
+          throw new Error('セットアップが必要です');
+        }
+      } catch { /* JSONでなければ通常エラーへ */ }
+    }
+    if (!res.ok) {
+      let msg;
+      try { msg = (await res.json()).error; } catch { msg = res.statusText; }
+      throw new Error(msg || `HTTP ${res.status}`);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+  };
+  return {
+    listEntries: () => req('/entries'),
+    current: () => req('/entries/current'),
+    createEntry: (body) => req('/entries', { method: 'POST', body: JSON.stringify(body) }),
+    stopEntry: (id) => req(`/entries/${id}/stop`, { method: 'POST' }),
+    updateEntry: (id, patch) => req(`/entries/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+    deleteEntry: (id) => req(`/entries/${id}`, { method: 'DELETE' }),
+    listProjects: (includeArchived = false) => req('/projects' + (includeArchived ? '?include_archived=1' : '')),
+    createProject: (body) => req('/projects', { method: 'POST', body: JSON.stringify(body) }),
+    updateProject: (id, patch) => req(`/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+    listTags: (includeArchived = false) => req('/tags' + (includeArchived ? '?include_archived=1' : '')),
+    createTag: (body) => req('/tags', { method: 'POST', body: JSON.stringify(body) }),
+    updateTag: (id, patch) => req(`/tags/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+    // 認証関連
+    authState:  () => req('/auth/state'),
+    authLogin:  (password) => req('/auth/login',  { method: 'POST', body: JSON.stringify({ password }) }),
+    authSetup:  (password) => req('/auth/setup',  { method: 'POST', body: JSON.stringify({ password }) }),
+    authLogout: () => req('/auth/logout', { method: 'POST' }),
+  };
+})();
+
+// ============================================================
+// SVGアイコン
+// ============================================================
+const Icon = ({ children, size = 16, className = '', fill = 'none', strokeWidth = 2 }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24"
+       fill={fill} stroke="currentColor" strokeWidth={strokeWidth}
+       strokeLinecap="round" strokeLinejoin="round" className={className}>
+    {children}
+  </svg>
+);
+const IcPlay = (p) => <Icon {...p} fill="currentColor"><path d="M5 3l14 9-14 9V3z" /></Icon>;
+const IcSquare = (p) => <Icon {...p} fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="1" /></Icon>;
+const IcTrash = (p) => <Icon {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 01-2 2H9a2 2 0 01-2-2L5 6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></Icon>;
+const IcEdit = (p) => <Icon {...p}><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></Icon>;
+const IcCheck = (p) => <Icon {...p}><path d="M20 6L9 17l-5-5" /></Icon>;
+const IcX = (p) => <Icon {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></Icon>;
+const IcDownload = (p) => <Icon {...p}><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></Icon>;
+const IcBar = (p) => <Icon {...p}><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></Icon>;
+const IcClock = (p) => <Icon {...p}><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></Icon>;
+const IcFolder = (p) => <Icon {...p}><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" /></Icon>;
+const IcTag = (p) => <Icon {...p}><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></Icon>;
+const IcChev = (p) => <Icon {...p}><path d="M6 9l6 6 6-6" /></Icon>;
+const IcPlus = (p) => <Icon {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></Icon>;
+// アーカイブ: 蓋付きの箱
+const IcArchive = (p) => <Icon {...p}><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></Icon>;
+// 復元: 上向き矢印+箱
+const IcRestore = (p) => <Icon {...p}><polyline points="3 7 3 19 21 19 21 7"/><path d="M12 3v10"/><polyline points="8 7 12 3 16 7"/></Icon>;
+// ログアウト: ドアから出る矢印
+const IcLogout = (p) => <Icon {...p}><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></Icon>;
+
+// ============================================================
+// 自前SVGチャート（Recharts不要）
+// ============================================================
+function BarChart({ data, width = 600, height = 260 }) {
+  const [hover, setHover] = useState(null);
+  const padding = { top: 20, right: 16, bottom: 28, left: 40 };
+  const innerW = width - padding.left - padding.right;
+  const innerH = height - padding.top - padding.bottom;
+  const maxVal = Math.max(1, ...data.map(d => d.hours));
+  // Y軸目盛（0から最大値まで5段階）
+  const yTicks = useMemo(() => {
+    const step = Math.ceil(maxVal / 4 * 10) / 10 || 1;
+    const ticks = [];
+    for (let v = 0; v <= maxVal + step / 2; v += step) ticks.push(Number(v.toFixed(1)));
+    return ticks;
+  }, [maxVal]);
+  const barW = innerW / data.length * 0.7;
+  const gap = innerW / data.length * 0.3;
+
+  return (
+    <div className="relative w-full" style={{ height }}>
+      <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="100%" preserveAspectRatio="none">
+        {/* グリッド */}
+        {yTicks.map((t, i) => {
+          const y = padding.top + innerH - (t / (yTicks[yTicks.length - 1] || 1)) * innerH;
+          return (
+            <g key={i}>
+              <line x1={padding.left} y1={y} x2={padding.left + innerW} y2={y}
+                    stroke="#f1f5f9" strokeDasharray="3 3" />
+              <text x={padding.left - 6} y={y + 4} textAnchor="end"
+                    fontSize="11" fill="#64748b">{t}</text>
+            </g>
+          );
+        })}
+        {/* 棒 */}
+        {data.map((d, i) => {
+          const h = (d.hours / (yTicks[yTicks.length - 1] || 1)) * innerH;
+          const x = padding.left + (innerW / data.length) * i + gap / 2;
+          const y = padding.top + innerH - h;
+          const active = hover === i;
+          return (
+            <g key={i}>
+              <rect x={x} y={y} width={barW} height={h}
+                    fill={active ? '#be123c' : '#e11d48'} rx="4"
+                    onMouseEnter={() => setHover(i)}
+                    onMouseLeave={() => setHover(null)}
+                    style={{ cursor: 'pointer', transition: 'fill 0.15s' }} />
+              <text x={x + barW / 2} y={padding.top + innerH + 16} textAnchor="middle"
+                    fontSize="11" fill="#64748b">{d.day}</text>
+            </g>
+          );
+        })}
+        {/* X軸線 */}
+        <line x1={padding.left} y1={padding.top + innerH}
+              x2={padding.left + innerW} y2={padding.top + innerH}
+              stroke="#cbd5e1" />
+      </svg>
+      {hover !== null && (
+        <div className="absolute bg-slate-900 text-white text-xs px-2 py-1 rounded shadow pointer-events-none"
+             style={{
+               left: `${(padding.left + (innerW / data.length) * hover + gap / 2 + barW / 2) / width * 100}%`,
+               top: '4px',
+               transform: 'translateX(-50%)',
+             }}>
+          {data[hover].day}: {data[hover].hours}h
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PieChart({ data, size = 240 }) {
+  const [hover, setHover] = useState(null);
+  const total = data.reduce((s, d) => s + d.total, 0);
+  if (total === 0) return null;
+
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size * 0.38;
+  const ir = size * 0.22;
+
+  let cumAngle = -Math.PI / 2; // 12時方向から開始
+  const slices = data.map((d, i) => {
+    const angle = (d.total / total) * Math.PI * 2;
+    const startAngle = cumAngle;
+    const endAngle = cumAngle + angle;
+    cumAngle = endAngle;
+
+    const x1 = cx + Math.cos(startAngle) * r;
+    const y1 = cy + Math.sin(startAngle) * r;
+    const x2 = cx + Math.cos(endAngle) * r;
+    const y2 = cy + Math.sin(endAngle) * r;
+    const x3 = cx + Math.cos(endAngle) * ir;
+    const y3 = cy + Math.sin(endAngle) * ir;
+    const x4 = cx + Math.cos(startAngle) * ir;
+    const y4 = cy + Math.sin(startAngle) * ir;
+    const large = angle > Math.PI ? 1 : 0;
+
+    const path = `M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} L ${x3} ${y3} A ${ir} ${ir} 0 ${large} 0 ${x4} ${y4} Z`;
+    return { path, color: d.color, name: d.name, total: d.total, pct: (d.total / total * 100).toFixed(1) };
+  });
+
+  return (
+    <div className="relative flex items-center justify-center" style={{ height: size }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        {slices.map((s, i) => (
+          <path key={i} d={s.path} fill={s.color}
+                stroke="white" strokeWidth="2"
+                opacity={hover === null || hover === i ? 1 : 0.4}
+                onMouseEnter={() => setHover(i)}
+                onMouseLeave={() => setHover(null)}
+                style={{ cursor: 'pointer', transition: 'opacity 0.15s' }} />
+        ))}
+      </svg>
+      {hover !== null && (
+        <div className="absolute bg-slate-900 text-white text-xs px-2 py-1 rounded shadow pointer-events-none">
+          <div className="font-semibold">{slices[hover].name}</div>
+          <div>{fmtDurationShort(slices[hover].total)} ({slices[hover].pct}%)</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// App
+// ============================================================
+function App({ onLogout }) {
+  const [view, setView] = useState('timer');
+  const [entries, setEntries] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [current, setCurrent] = useState(null);
+  const [description, setDescription] = useState('');
+  const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedTags, setSelectedTags] = useState([]);
+  const [tagInput, setTagInput] = useState('');
+  const [elapsed, setElapsed] = useState(0);
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [showProjectModal, setShowProjectModal] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [error, setError] = useState(null);
+  const [showManualEntry, setShowManualEntry] = useState(false);
+  const [editEntry, setEditEntry] = useState(null);
+  const [tags, setTags] = useState([]);
+
+  const handleLogout = async () => {
+    try { await api.authLogout(); } catch {}
+    onLogout();
+  };
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [es, ps, ts] = await Promise.all([
+          api.listEntries(),
+          api.listProjects(),
+          api.listTags(),
+        ]);
+        setEntries(es);
+        setProjects(ps);
+        setTags(ts);
+        const running = es.find(e => !e.end_at);
+        if (running) setCurrent(running);
+      } catch (e) {
+        if (e.code === 'unauthorized') {
+          onLogout();
+          return;
+        }
+        setError(`APIに接続できません: ${e.message}`);
+      }
+    })();
+  }, []);
+
+  const reloadTags = async () => {
+    try {
+      const ts = await api.listTags();
+      setTags(ts);
+    } catch (e) { setError(e.message); }
+  };
+
+  useEffect(() => {
+    if (!current) { setElapsed(0); return; }
+    const tick = () => setElapsed(Math.floor((Date.now() - new Date(current.start_at).getTime()) / 1000));
+    tick();
+    const iv = setInterval(tick, 1000);
+    return () => clearInterval(iv);
+  }, [current]);
+
+  useEffect(() => {
+    document.title = current
+      ? `${fmtDuration(elapsed)} · ${current.description || '(名前なし)'}`
+      : 'TimeTracker';
+  }, [current, elapsed]);
+
+  const refresh = async () => {
+    try {
+      const es = await api.listEntries();
+      setEntries(es);
+      setCurrent(es.find(e => !e.end_at) || null);
+    } catch (e) { setError(e.message); }
+  };
+
+  const handleStart = async () => {
+    if (!description.trim()) return;
+    try {
+      const entry = await api.createEntry({
+        description,
+        project_id: selectedProject?.id ?? null,
+        tags: selectedTags,
+      });
+      setCurrent(entry);
+      await refresh();
+    } catch (e) { setError(e.message); }
+  };
+
+  const handleStop = async () => {
+    if (!current) return;
+    try {
+      await api.stopEntry(current.id);
+      setCurrent(null);
+      setDescription('');
+      setSelectedTags([]);
+      await refresh();
+    } catch (e) { setError(e.message); }
+  };
+
+  const handleResume = async (e) => {
+    setDescription(e.description);
+    setSelectedProject(projects.find(p => p.id === e.project_id) || null);
+    setSelectedTags(e.tags || []);
+    try {
+      const entry = await api.createEntry({
+        description: e.description,
+        project_id: e.project_id,
+        tags: e.tags || [],
+      });
+      setCurrent(entry);
+      await refresh();
+    } catch (err) { setError(err.message); }
+  };
+
+  const handleDelete = async (id) => {
+    try {
+      await api.deleteEntry(id);
+      if (current?.id === id) setCurrent(null);
+      setConfirmDelete(null);
+      await refresh();
+    } catch (e) { setError(e.message); }
+  };
+
+  const handleAddTag = () => {
+    const t = tagInput.trim();
+    if (t && !selectedTags.includes(t)) setSelectedTags([...selectedTags, t]);
+    setTagInput('');
+  };
+
+  const handleRemoveTag = (t) => setSelectedTags(selectedTags.filter(x => x !== t));
+
+  const groupedEntries = useMemo(() => {
+    const map = new Map();
+    for (const e of entries.filter(x => x.end_at)) {
+      const key = isoDay(new Date(e.start_at));
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(e);
+    }
+    return [...map.entries()].sort(([a], [b]) => b.localeCompare(a));
+  }, [entries]);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <Header view={view} setView={setView} onLogout={handleLogout} />
+
+      {error && (
+        <div className="max-w-5xl mx-auto px-4 mt-4">
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2 rounded-lg text-sm flex items-center justify-between">
+            <span>{error}</span>
+            <button onClick={() => setError(null)}><IcX size={16} /></button>
+          </div>
+        </div>
+      )}
+
+      {view === 'timer' && (
+        <main className="max-w-5xl mx-auto px-4 pb-24">
+          <TimerBar
+            current={current} elapsed={elapsed}
+            description={description} setDescription={setDescription}
+            selectedProject={selectedProject} setSelectedProject={setSelectedProject}
+            projects={projects}
+            selectedTags={selectedTags} tagInput={tagInput} setTagInput={setTagInput}
+            onAddTag={handleAddTag} onRemoveTag={handleRemoveTag}
+            onStart={handleStart} onStop={handleStop}
+            onNewProject={() => setShowProjectModal(true)}
+            projectOpen={projectOpen} setProjectOpen={setProjectOpen}
+          />
+
+          <div className="mt-3">
+            <button
+              onClick={() => setShowManualEntry(v => !v)}
+              className="text-sm text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5">
+              <IcPlus size={14} />
+              {showManualEntry ? '手動追加を閉じる' : '時間を指定して追加'}
+            </button>
+          </div>
+
+          {showManualEntry && (
+            <ManualEntryForm
+              projects={projects}
+              onNewProject={() => setShowProjectModal(true)}
+              onCreate={async (payload) => {
+                try {
+                  await api.createEntry(payload);
+                  setShowManualEntry(false);
+                  await refresh();
+                } catch (e) { setError(e.message); }
+              }}
+              onCancel={() => setShowManualEntry(false)}
+            />
+          )}
+
+          <EntryList
+            groups={groupedEntries} projects={projects}
+            onResume={handleResume} onDelete={setConfirmDelete}
+            editingId={editingId} setEditingId={setEditingId}
+            onEdit={(e) => setEditEntry(e)}
+            onUpdate={async (id, patch) => { try { await api.updateEntry(id, patch); setEditingId(null); refresh(); } catch(e){setError(e.message);} }}
+          />
+        </main>
+      )}
+
+      {view === 'reports' && (
+        <main className="max-w-6xl mx-auto px-4 pb-24">
+          <Reports entries={entries} projects={projects} />
+        </main>
+      )}
+
+      {view === 'projects' && (
+        <main className="max-w-5xl mx-auto px-4 pb-24">
+          <ProjectsPage
+            entries={entries}
+            onChange={async () => {
+              // プロジェクトに変更があったらアクティブ一覧を再取得
+              try {
+                const ps = await api.listProjects();
+                setProjects(ps);
+              } catch (e) { setError(e.message); }
+            }}
+            onError={(msg) => setError(msg)}
+          />
+        </main>
+      )}
+
+      {view === 'tags' && (
+        <main className="max-w-5xl mx-auto px-4 pb-24">
+          <TagsPage
+            entries={entries}
+            onChange={reloadTags}
+            onError={(msg) => setError(msg)}
+          />
+        </main>
+      )}
+
+      {showProjectModal && (
+        <ProjectModal
+          onClose={() => setShowProjectModal(false)}
+          onCreate={async (data) => {
+            try {
+              const p = await api.createProject(data);
+              setProjects([...projects, p]);
+              setSelectedProject(p);
+              setShowProjectModal(false);
+            } catch (e) { setError(e.message); }
+          }}
+        />
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          message="このエントリーを削除しますか？"
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => handleDelete(confirmDelete)}
+        />
+      )}
+
+      {editEntry && (
+        <EntryEditModal
+          entry={editEntry}
+          projects={projects}
+          onNewProject={() => setShowProjectModal(true)}
+          onClose={() => setEditEntry(null)}
+          onSave={async (patch) => {
+            try {
+              await api.updateEntry(editEntry.id, patch);
+              setEditEntry(null);
+              await refresh();
+            } catch (e) { setError(e.message); }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Header({ view, setView, onLogout }) {
+  return (
+    <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+      <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-pink-500 to-rose-600 flex items-center justify-center text-white">
+            <IcClock size={16} />
+          </div>
+          <h1 className="text-lg font-bold tracking-tight hidden sm:block">TimeTracker</h1>
+        </div>
+        <nav className="flex gap-1 bg-slate-100 rounded-lg p-1 min-w-0">
+          <button onClick={() => setView('timer')}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'timer' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
+            <IcClock size={14} /><span className="hidden sm:inline">Timer</span>
+          </button>
+          <button onClick={() => setView('reports')}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'reports' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
+            <IcBar size={14} /><span className="hidden sm:inline">Reports</span>
+          </button>
+          <button onClick={() => setView('projects')}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'projects' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
+            <IcFolder size={14} /><span className="hidden sm:inline">Projects</span>
+          </button>
+          <button onClick={() => setView('tags')}
+            className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'tags' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
+            <IcTag size={14} /><span className="hidden sm:inline">Tags</span>
+          </button>
+        </nav>
+        {onLogout && (
+          <button onClick={onLogout}
+            className="text-slate-400 hover:text-rose-600 p-1.5 flex-shrink-0"
+            title="ログアウト">
+            <IcLogout size={18} />
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function TimerBar({
+  current, elapsed, description, setDescription,
+  selectedProject, setSelectedProject, projects,
+  selectedTags, tagInput, setTagInput, onAddTag, onRemoveTag,
+  onStart, onStop, onNewProject, projectOpen, setProjectOpen,
+}) {
+  const running = !!current;
+  const displayDescription = running ? current.description : description;
+  const displayProject = running ? projects.find(p => p.id === current.project_id) : selectedProject;
+  const displayTags = running ? (current.tags || []) : selectedTags;
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 mt-6 p-4">
+      <div className="flex flex-col md:flex-row md:items-center gap-3">
+        <input type="text" placeholder="何に取り組みますか？"
+          value={displayDescription}
+          onChange={(e) => !running && setDescription(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && !running && onStart()}
+          disabled={running}
+          className="flex-1 text-lg font-medium px-3 py-2 border-0 border-b-2 border-transparent focus:border-rose-500 focus:outline-none disabled:bg-transparent bg-transparent"
+        />
+        <ProjectPicker
+          project={displayProject} projects={projects}
+          onSelect={(p) => !running && setSelectedProject(p)}
+          onNewProject={onNewProject} disabled={running}
+          open={projectOpen} setOpen={setProjectOpen}
+        />
+        <div className="flex items-center gap-3">
+          <div className={`font-mono text-2xl font-semibold tabular-nums ${running ? 'text-rose-600' : 'text-slate-400'}`}>
+            {fmtDuration(running ? elapsed : 0)}
+          </div>
+          {running ? (
+            <button onClick={onStop}
+              className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-700 transition flex items-center justify-center text-white shadow-md"
+              aria-label="停止"><IcSquare size={18} /></button>
+          ) : (
+            <button onClick={onStart} disabled={!description.trim()}
+              className="w-12 h-12 rounded-full bg-emerald-500 hover:bg-emerald-600 disabled:bg-slate-300 disabled:cursor-not-allowed transition flex items-center justify-center text-white shadow-md"
+              aria-label="開始"><IcPlay size={18} className="ml-0.5" /></button>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-2 flex-wrap">
+        <IcTag size={16} className="text-slate-400" />
+        {displayTags.map(t => (
+          <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+            {t}
+            {!running && <button onClick={() => onRemoveTag(t)} className="hover:text-rose-600"><IcX size={12} /></button>}
+          </span>
+        ))}
+        {!running && (
+          <input type="text" placeholder="タグ追加..."
+            value={tagInput}
+            onChange={(e) => setTagInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAddTag(); } }}
+            onBlur={onAddTag}
+            className="text-xs px-2 py-1 border border-slate-200 rounded-md focus:border-rose-400 focus:outline-none w-24"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, open, setOpen }) {
+  return (
+    <div className="relative">
+      <button onClick={() => !disabled && setOpen(!open)} disabled={disabled}
+        className="flex items-center gap-2 px-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:bg-slate-50 disabled:cursor-not-allowed min-w-[180px]">
+        {project ? (<>
+          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: project.color }} />
+          <span className="text-sm text-slate-900 flex-1 text-left truncate">{project.name}</span>
+        </>) : (<>
+          <IcFolder size={16} className="text-slate-400" />
+          <span className="text-sm text-slate-500 flex-1 text-left">プロジェクト</span>
+        </>)}
+        <IcChev size={16} className="text-slate-400" />
+      </button>
+      {open && !disabled && (<>
+        <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+        <div className="absolute right-0 mt-1 w-64 bg-white border border-slate-200 rounded-lg shadow-lg z-20 max-h-80 overflow-auto">
+          <button onClick={() => { onSelect(null); setOpen(false); }}
+            className="w-full px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50">(プロジェクトなし)</button>
+          {projects.map(p => (
+            <button key={p.id} onClick={() => { onSelect(p); setOpen(false); }}
+              className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50 flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: p.color }} />
+              <span className="flex-1 truncate">{p.name}</span>
+              {p.client && <span className="text-xs text-slate-400">{p.client}</span>}
+            </button>
+          ))}
+          <button onClick={() => { setOpen(false); onNewProject(); }}
+            className="w-full px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-50 border-t border-slate-100 flex items-center gap-2">
+            <IcPlus size={16} />新しいプロジェクト
+          </button>
+        </div>
+      </>)}
+    </div>
+  );
+}
+
+function EntryList({ groups, projects, onResume, onDelete, editingId, setEditingId, onEdit, onUpdate }) {
+  if (groups.length === 0) {
+    return (
+      <div className="mt-8 text-center py-16 text-slate-400">
+        <div className="inline-block mb-3 opacity-30"><IcClock size={48} /></div>
+        <p>まだ記録がありません。上のバーでタイマーを開始しましょう。</p>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-6 space-y-4">
+      {groups.map(([day, items]) => {
+        const total = items.reduce((s, e) => s + e.duration_sec, 0);
+        return (
+          <div key={day}>
+            <div className="flex items-center justify-between px-1 mb-2">
+              <h3 className="text-sm font-semibold text-slate-700">{fmtDate(day)}</h3>
+              <span className="text-sm text-slate-500 font-mono">合計 {fmtDurationShort(total)}</span>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
+              {items.map(e => (
+                <EntryRow key={e.id} entry={e} projects={projects}
+                  onResume={onResume} onDelete={onDelete} onEdit={onEdit}
+                  editing={editingId === e.id} setEditing={(v) => setEditingId(v ? e.id : null)}
+                  onUpdate={onUpdate}
+                />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function EntryRow({ entry, projects, onResume, onDelete, onEdit, editing, setEditing, onUpdate }) {
+  const project = projects.find(p => p.id === entry.project_id);
+  const [desc, setDesc] = useState(entry.description);
+  useEffect(() => { setDesc(entry.description); }, [entry.description, editing]);
+
+  return (
+    <div className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50 group">
+      <div className="flex-1 min-w-0">
+        {editing ? (
+          <div className="flex items-center gap-2">
+            <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') onUpdate(entry.id, { description: desc }); if (e.key === 'Escape') setEditing(false); }}
+              autoFocus className="flex-1 px-2 py-1 border border-rose-400 rounded text-sm focus:outline-none" />
+            <button onClick={() => onUpdate(entry.id, { description: desc })} className="text-emerald-600"><IcCheck size={16} /></button>
+            <button onClick={() => setEditing(false)} className="text-slate-400"><IcX size={16} /></button>
+          </div>
+        ) : (
+          <div className="truncate font-medium text-slate-900 cursor-text"
+               onDoubleClick={() => setEditing(true)}
+               title="ダブルクリックで説明を編集">
+            {entry.description || <span className="italic text-slate-400">(名前なし)</span>}
+          </div>
+        )}
+        <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500">
+          {project && (
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: project.color }} />{project.name}
+            </span>
+          )}
+          {entry.tags?.map(t => <span key={t} className="px-1.5 py-0.5 bg-slate-100 rounded text-slate-600">#{t}</span>)}
+        </div>
+      </div>
+      <button onClick={() => onEdit(entry)}
+              className="text-xs text-slate-500 tabular-nums hidden sm:block hover:text-rose-600 hover:underline"
+              title="クリックで時刻を編集">
+        {fmtTime(entry.start_at)} – {fmtTime(entry.end_at)}
+      </button>
+      <div className="font-mono text-sm tabular-nums font-semibold text-slate-900 w-20 text-right">{fmtDuration(entry.duration_sec)}</div>
+      <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
+        <button onClick={() => onEdit(entry)} className="p-1.5 text-slate-400 hover:text-slate-700" title="詳細編集"><IcEdit size={16} /></button>
+        <button onClick={() => onResume(entry)} className="p-1.5 text-slate-400 hover:text-emerald-600" title="再開"><IcPlay size={16} /></button>
+        <button onClick={() => onDelete(entry.id)} className="p-1.5 text-slate-400 hover:text-rose-600" title="削除"><IcTrash size={16} /></button>
+      </div>
+    </div>
+  );
+}
+
+// プロジェクト色パレット（新規・編集で共通利用）
+const PROJECT_COLORS = ['#e91e63','#f44336','#ff9800','#ffc107','#4caf50','#00bcd4','#2196f3','#3f51b5','#9c27b0','#795548'];
+
+function ProjectModal({ onClose, onCreate }) {
+  const [name, setName] = useState('');
+  const [color, setColor] = useState('#e91e63');
+  const [client, setClient] = useState('');
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
+        <h2 className="text-lg font-bold mb-4">新しいプロジェクト</h2>
+        <div className="space-y-3">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">名前</label>
+            <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">クライアント (任意)</label>
+            <input type="text" value={client} onChange={(e)=>setClient(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">カラー</label>
+            <div className="flex gap-2 flex-wrap">
+              {PROJECT_COLORS.map(c => (
+                <button key={c} onClick={()=>setColor(c)}
+                  className={`w-8 h-8 rounded-full transition ${color === c ? 'ring-2 ring-offset-2 ring-slate-900' : ''}`}
+                  style={{ backgroundColor: c }} />
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 mt-6">
+          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+          <button onClick={()=> name.trim() && onCreate({ name: name.trim(), color, client: client.trim() || null })}
+            disabled={!name.trim()}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">作成</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// プロジェクト一覧ページ
+// ============================================================
+function ProjectsPage({ entries, onChange, onError }) {
+  const [allProjects, setAllProjects] = useState([]);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const loadProjects = async () => {
+    setLoading(true);
+    try {
+      const ps = await api.listProjects(true);
+      setAllProjects(ps);
+    } catch (e) { onError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { loadProjects(); }, []);
+
+  // 各プロジェクトの集計（全期間、計測完了エントリーのみ）
+  const stats = useMemo(() => {
+    const map = new Map();
+    for (const e of entries) {
+      if (!e.end_at || e.project_id == null) continue;
+      if (!map.has(e.project_id)) map.set(e.project_id, { total: 0, count: 0 });
+      const s = map.get(e.project_id);
+      s.total += e.duration_sec;
+      s.count += 1;
+    }
+    return map;
+  }, [entries]);
+
+  const visible = useMemo(() => {
+    return includeArchived ? allProjects : allProjects.filter(p => !p.archived);
+  }, [allProjects, includeArchived]);
+
+  const archivedCount = allProjects.filter(p => p.archived).length;
+
+  const handleSave = async (id, patch) => {
+    try {
+      await api.updateProject(id, patch);
+      await loadProjects();
+      await onChange();
+      setEditTarget(null);
+    } catch (e) { onError(e.message); }
+  };
+
+  const handleArchiveToggle = async (project) => {
+    try {
+      await api.updateProject(project.id, { archived: !project.archived });
+      await loadProjects();
+      await onChange();
+    } catch (e) { onError(e.message); }
+  };
+
+  const handleCreate = async (data) => {
+    try {
+      await api.createProject(data);
+      await loadProjects();
+      await onChange();
+      setShowCreate(false);
+    } catch (e) { onError(e.message); }
+  };
+
+  return (
+    <div className="mt-6 space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-lg font-semibold">プロジェクト一覧</h2>
+          <span className="text-sm text-slate-500">
+            {allProjects.filter(p => !p.archived).length} アクティブ
+            {archivedCount > 0 && <span className="ml-2">/ {archivedCount} アーカイブ済み</span>}
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+            <input type="checkbox" checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+              className="rounded" />
+            アーカイブ済みを表示
+          </label>
+          <button onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-rose-600 hover:bg-rose-700 text-white rounded-lg">
+            <IcPlus size={16} />新規プロジェクト
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-slate-400 py-8 text-center">読み込み中...</p>
+      ) : visible.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 py-16 text-center">
+          <div className="inline-block mb-3 opacity-30"><IcFolder size={48} /></div>
+          <p className="text-slate-400 mb-4">
+            {includeArchived ? 'プロジェクトがありません' : 'アクティブなプロジェクトがありません'}
+          </p>
+          <button onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-rose-600 hover:bg-rose-700 text-white rounded-lg">
+            <IcPlus size={16} />最初のプロジェクトを作る
+          </button>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
+          {visible.map(p => {
+            const s = stats.get(p.id) || { total: 0, count: 0 };
+            return (
+              <div key={p.id} className={`flex items-center gap-3 px-4 py-3 hover:bg-slate-50 group ${p.archived ? 'opacity-60' : ''}`}>
+                <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium truncate">{p.name}</span>
+                    {p.archived && (
+                      <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">アーカイブ済み</span>
+                    )}
+                  </div>
+                  {p.client && <div className="text-xs text-slate-500 truncate">{p.client}</div>}
+                </div>
+                <div className="text-right hidden sm:block">
+                  <div className="font-mono text-sm tabular-nums">{fmtDuration(s.total)}</div>
+                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {s.count}件</div>
+                </div>
+                <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
+                  <button onClick={() => setEditTarget(p)}
+                    className="p-1.5 text-slate-400 hover:text-slate-700" title="編集">
+                    <IcEdit size={16} />
+                  </button>
+                  {p.archived ? (
+                    <button onClick={() => handleArchiveToggle(p)}
+                      className="p-1.5 text-slate-400 hover:text-emerald-600" title="復元">
+                      <IcRestore size={16} />
+                    </button>
+                  ) : (
+                    <button onClick={() => handleArchiveToggle(p)}
+                      className="p-1.5 text-slate-400 hover:text-amber-600" title="アーカイブ">
+                      <IcArchive size={16} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {editTarget && (
+        <ProjectEditModal
+          project={editTarget}
+          onClose={() => setEditTarget(null)}
+          onSave={(patch) => handleSave(editTarget.id, patch)}
+          onArchiveToggle={() => handleArchiveToggle(editTarget).then(() => setEditTarget(null))}
+        />
+      )}
+
+      {showCreate && (
+        <ProjectModal
+          onClose={() => setShowCreate(false)}
+          onCreate={handleCreate}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// プロジェクト編集モーダル
+// ============================================================
+function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
+  const [name, setName] = useState(project.name);
+  const [color, setColor] = useState(project.color);
+  const [client, setClient] = useState(project.client || '');
+
+  const isChanged = name.trim() !== project.name
+    || color !== project.color
+    || (client.trim() || null) !== (project.client || null);
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-bold">プロジェクトを編集</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
+        </div>
+        <div className="space-y-3">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">名前</label>
+            <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">クライアント (任意)</label>
+            <input type="text" value={client} onChange={(e)=>setClient(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">カラー</label>
+            <div className="flex gap-2 flex-wrap">
+              {PROJECT_COLORS.map(c => (
+                <button key={c} onClick={()=>setColor(c)}
+                  className={`w-8 h-8 rounded-full transition ${color === c ? 'ring-2 ring-offset-2 ring-slate-900' : ''}`}
+                  style={{ backgroundColor: c }} />
+              ))}
+              {!PROJECT_COLORS.includes(color) && (
+                // 既存色がパレット外の場合、その色を先頭に保持する
+                <button onClick={()=>{}} disabled
+                  className="w-8 h-8 rounded-full ring-2 ring-offset-2 ring-slate-900"
+                  style={{ backgroundColor: color }} title="現在の色(パレット外)" />
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between mt-6 pt-4 border-t border-slate-100">
+          <button onClick={onArchiveToggle}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg ${
+              project.archived
+                ? 'text-emerald-700 hover:bg-emerald-50'
+                : 'text-amber-700 hover:bg-amber-50'
+            }`}>
+            {project.archived ? <><IcRestore size={16} />復元する</> : <><IcArchive size={16} />アーカイブ</>}
+          </button>
+          <div className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+            <button
+              onClick={() => name.trim() && onSave({
+                name: name.trim(),
+                color,
+                client: client.trim() || null,
+              })}
+              disabled={!name.trim() || !isChanged}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// タグ一覧ページ
+// ============================================================
+function TagsPage({ entries, onChange, onError }) {
+  const [allTags, setAllTags] = useState([]);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [newName, setNewName] = useState('');
+
+  const loadTags = async () => {
+    setLoading(true);
+    try {
+      const ts = await api.listTags(true);
+      setAllTags(ts);
+    } catch (e) { onError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { loadTags(); }, []);
+
+  // タグごとの使用回数と累計時間を集計
+  const stats = useMemo(() => {
+    const map = new Map();
+    for (const e of entries) {
+      if (!e.end_at) continue;
+      for (const tagName of (e.tags || [])) {
+        if (!map.has(tagName)) map.set(tagName, { total: 0, count: 0 });
+        const s = map.get(tagName);
+        s.total += e.duration_sec;
+        s.count += 1;
+      }
+    }
+    return map;
+  }, [entries]);
+
+  const visible = useMemo(() => {
+    return includeArchived ? allTags : allTags.filter(t => !t.archived);
+  }, [allTags, includeArchived]);
+
+  const archivedCount = allTags.filter(t => t.archived).length;
+
+  const handleCreate = async () => {
+    const name = newName.trim();
+    if (!name) return;
+    try {
+      await api.createTag({ name });
+      setNewName('');
+      await loadTags();
+      await onChange();
+    } catch (e) { onError(e.message); }
+  };
+
+  const handleSave = async (id, patch) => {
+    try {
+      await api.updateTag(id, patch);
+      await loadTags();
+      await onChange();
+      setEditTarget(null);
+    } catch (e) { onError(e.message); }
+  };
+
+  const handleArchiveToggle = async (tag) => {
+    try {
+      await api.updateTag(tag.id, { archived: !tag.archived });
+      await loadTags();
+      await onChange();
+    } catch (e) { onError(e.message); }
+  };
+
+  return (
+    <div className="mt-6 space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-lg font-semibold">タグ一覧</h2>
+          <span className="text-sm text-slate-500">
+            {allTags.filter(t => !t.archived).length} アクティブ
+            {archivedCount > 0 && <span className="ml-2">/ {archivedCount} アーカイブ済み</span>}
+          </span>
+        </div>
+        <label className="inline-flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+          <input type="checkbox" checked={includeArchived}
+            onChange={(e) => setIncludeArchived(e.target.checked)}
+            className="rounded" />
+          アーカイブ済みを表示
+        </label>
+      </div>
+
+      {/* 新規作成フォーム（インライン） */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="flex items-center gap-2">
+          <IcTag size={16} className="text-slate-400 flex-shrink-0" />
+          <input type="text" value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); }}
+            placeholder="新しいタグ名を入力してEnter..."
+            className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none" />
+          <button onClick={handleCreate} disabled={!newName.trim()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
+            <IcPlus size={16} />追加
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-slate-400 py-8 text-center">読み込み中...</p>
+      ) : visible.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 py-16 text-center">
+          <div className="inline-block mb-3 opacity-30"><IcTag size={48} /></div>
+          <p className="text-slate-400">
+            {includeArchived ? 'タグがありません' : 'アクティブなタグがありません'}
+          </p>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
+          {visible.map(t => {
+            const s = stats.get(t.name) || { total: 0, count: 0 };
+            return (
+              <div key={t.id} className={`flex items-center gap-3 px-4 py-3 hover:bg-slate-50 group ${t.archived ? 'opacity-60' : ''}`}>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+                  #{t.name}
+                </span>
+                {t.archived && (
+                  <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">アーカイブ済み</span>
+                )}
+                <div className="flex-1" />
+                <div className="text-right hidden sm:block">
+                  <div className="font-mono text-sm tabular-nums">{fmtDuration(s.total)}</div>
+                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {s.count}件</div>
+                </div>
+                <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
+                  <button onClick={() => setEditTarget(t)}
+                    className="p-1.5 text-slate-400 hover:text-slate-700" title="編集">
+                    <IcEdit size={16} />
+                  </button>
+                  {t.archived ? (
+                    <button onClick={() => handleArchiveToggle(t)}
+                      className="p-1.5 text-slate-400 hover:text-emerald-600" title="復元">
+                      <IcRestore size={16} />
+                    </button>
+                  ) : (
+                    <button onClick={() => handleArchiveToggle(t)}
+                      className="p-1.5 text-slate-400 hover:text-amber-600" title="アーカイブ">
+                      <IcArchive size={16} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {editTarget && (
+        <TagEditModal
+          tag={editTarget}
+          onClose={() => setEditTarget(null)}
+          onSave={(patch) => handleSave(editTarget.id, patch)}
+          onArchiveToggle={() => handleArchiveToggle(editTarget).then(() => setEditTarget(null))}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// タグ編集モーダル
+// ============================================================
+function TagEditModal({ tag, onClose, onSave, onArchiveToggle }) {
+  const [name, setName] = useState(tag.name);
+  const isChanged = name.trim() !== tag.name;
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-bold">タグを編集</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-slate-700 mb-1">タグ名</label>
+          <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
+            onKeyDown={(e) => { if (e.key === 'Enter' && name.trim() && isChanged) onSave({ name: name.trim() }); }}
+            className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          <p className="text-xs text-slate-500 mt-2">
+            名前を変更すると、このタグが付いた過去のエントリーすべてに反映されます。
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between mt-6 pt-4 border-t border-slate-100">
+          <button onClick={onArchiveToggle}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg ${
+              tag.archived
+                ? 'text-emerald-700 hover:bg-emerald-50'
+                : 'text-amber-700 hover:bg-amber-50'
+            }`}>
+            {tag.archived ? <><IcRestore size={16} />復元する</> : <><IcArchive size={16} />アーカイブ</>}
+          </button>
+          <div className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+            <button onClick={() => name.trim() && onSave({ name: name.trim() })}
+              disabled={!name.trim() || !isChanged}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConfirmModal({ message, onCancel, onConfirm }) {
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl">
+        <p className="text-slate-900 mb-5">{message}</p>
+        <div className="flex justify-end gap-2">
+          <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+          <button onClick={onConfirm} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">削除</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// 日付・時刻の入力欄（共通サブコンポーネント）
+// ============================================================
+function DateTimeFields({ date, start, end, setDate, setStart, setEnd, errors = {} }) {
+  // リアルタイムで計算された継続時間
+  const durationText = useMemo(() => {
+    const s = combineDateTime(date, start);
+    const e = combineDateTime(date, end);
+    if (!s || !e) return null;
+    let diff = (new Date(e) - new Date(s)) / 1000;
+    // 終了が開始より前なら「翌日まで」とみなして+24h
+    if (diff < 0) diff += 86400;
+    return fmtDuration(diff);
+  }, [date, start, end]);
+
+  return (
+    <div className="grid grid-cols-12 gap-3">
+      <div className="col-span-12 md:col-span-5">
+        <label className="block text-xs font-medium text-slate-600 mb-1">日付</label>
+        <input type="text" value={date} onChange={(e) => setDate(e.target.value)}
+          placeholder="例: 2026-04-24 または 4/24"
+          className={`w-full px-3 py-2 border rounded-lg text-sm focus:outline-none ${errors.date ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
+        {errors.date && <p className="text-xs text-rose-600 mt-1">{errors.date}</p>}
+      </div>
+      <div className="col-span-6 md:col-span-3">
+        <label className="block text-xs font-medium text-slate-600 mb-1">開始</label>
+        <input type="text" value={start} onChange={(e) => setStart(e.target.value)}
+          placeholder="9:00"
+          className={`w-full px-3 py-2 border rounded-lg text-sm tabular-nums focus:outline-none ${errors.start ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
+        {errors.start && <p className="text-xs text-rose-600 mt-1">{errors.start}</p>}
+      </div>
+      <div className="col-span-6 md:col-span-3">
+        <label className="block text-xs font-medium text-slate-600 mb-1">終了</label>
+        <input type="text" value={end} onChange={(e) => setEnd(e.target.value)}
+          placeholder="10:30"
+          className={`w-full px-3 py-2 border rounded-lg text-sm tabular-nums focus:outline-none ${errors.end ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
+        {errors.end && <p className="text-xs text-rose-600 mt-1">{errors.end}</p>}
+      </div>
+      <div className="col-span-12 md:col-span-1 md:flex md:items-end">
+        <div className="text-xs text-slate-500 mb-2 md:mb-0">
+          <div className="md:text-right">継続</div>
+          <div className="font-mono tabular-nums text-sm text-slate-900 md:text-right">
+            {durationText || '--:--:--'}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// 手動エントリー追加フォーム（タイマーバーの下に出る）
+// ============================================================
+function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
+  const today = new Date();
+  const [desc, setDesc] = useState('');
+  const [date, setDate] = useState(toDateInput(today));
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [project, setProject] = useState(null);
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [tags, setTags] = useState([]);
+  const [tagInput, setTagInput] = useState('');
+  const [errors, setErrors] = useState({});
+
+  const addTag = () => {
+    const t = tagInput.trim();
+    if (t && !tags.includes(t)) setTags([...tags, t]);
+    setTagInput('');
+  };
+
+  const submit = () => {
+    const errs = {};
+    if (!parseDateInput(date)) errs.date = '日付の形式が正しくありません';
+    if (!parseTimeInput(start)) errs.start = '時刻の形式が正しくありません';
+    if (!parseTimeInput(end))   errs.end   = '時刻の形式が正しくありません';
+    if (Object.keys(errs).length) { setErrors(errs); return; }
+
+    let startIso = combineDateTime(date, start);
+    let endIso   = combineDateTime(date, end);
+    // 終了が開始より前 → 翌日扱い
+    if (new Date(endIso) <= new Date(startIso)) {
+      const d = new Date(endIso);
+      d.setDate(d.getDate() + 1);
+      endIso = d.toISOString();
+    }
+
+    onCreate({
+      description: desc,
+      project_id: project?.id ?? null,
+      tags,
+      start_at: startIso,
+      end_at: endIso,
+    });
+  };
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 mt-3 p-4">
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="font-semibold text-slate-900">時間を指定して追加</h3>
+        <button onClick={onCancel} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
+      </div>
+
+      <div className="space-y-3">
+        <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)}
+          placeholder="何をしましたか？"
+          className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+
+        <DateTimeFields
+          date={date} start={start} end={end}
+          setDate={(v) => { setDate(v); setErrors({ ...errors, date: null }); }}
+          setStart={(v) => { setStart(v); setErrors({ ...errors, start: null }); }}
+          setEnd={(v) => { setEnd(v); setErrors({ ...errors, end: null }); }}
+          errors={errors}
+        />
+
+        <div className="flex flex-col md:flex-row md:items-center gap-2">
+          <ProjectPicker
+            project={project} projects={projects}
+            onSelect={setProject} onNewProject={onNewProject}
+            open={projectOpen} setOpen={setProjectOpen}
+          />
+          <div className="flex items-center gap-2 flex-wrap flex-1">
+            <IcTag size={16} className="text-slate-400" />
+            {tags.map(t => (
+              <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+                {t}
+                <button onClick={() => setTags(tags.filter(x => x !== t))} className="hover:text-rose-600"><IcX size={12} /></button>
+              </span>
+            ))}
+            <input type="text" placeholder="タグ追加..."
+              value={tagInput} onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }}
+              onBlur={addTag}
+              className="text-xs px-2 py-1 border border-slate-200 rounded-md focus:border-rose-400 focus:outline-none w-24" />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-2 mt-4">
+        <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+        <button onClick={submit} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">追加</button>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// エントリー詳細編集モーダル（時刻・日付・プロジェクト・タグを一括編集）
+// ============================================================
+function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
+  const startD = new Date(entry.start_at);
+  const endD   = entry.end_at ? new Date(entry.end_at) : null;
+
+  const [desc, setDesc] = useState(entry.description);
+  const [date, setDate] = useState(toDateInput(startD));
+  const [start, setStart] = useState(toTimeInput(startD));
+  const [end, setEnd] = useState(endD ? toTimeInput(endD) : '');
+  const [project, setProject] = useState(projects.find(p => p.id === entry.project_id) || null);
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [tags, setTags] = useState(entry.tags || []);
+  const [tagInput, setTagInput] = useState('');
+  const [errors, setErrors] = useState({});
+
+  const addTag = () => {
+    const t = tagInput.trim();
+    if (t && !tags.includes(t)) setTags([...tags, t]);
+    setTagInput('');
+  };
+
+  const handleSave = () => {
+    const errs = {};
+    if (!parseDateInput(date)) errs.date = '日付の形式が正しくありません';
+    if (!parseTimeInput(start)) errs.start = '時刻の形式が正しくありません';
+    if (end && !parseTimeInput(end)) errs.end = '時刻の形式が正しくありません';
+    if (Object.keys(errs).length) { setErrors(errs); return; }
+
+    let startIso = combineDateTime(date, start);
+    let endIso   = end ? combineDateTime(date, end) : null;
+
+    if (endIso && new Date(endIso) <= new Date(startIso)) {
+      const d = new Date(endIso);
+      d.setDate(d.getDate() + 1);
+      endIso = d.toISOString();
+    }
+
+    onSave({
+      description: desc,
+      project_id: project?.id ?? null,
+      tags,
+      start_at: startIso,
+      end_at: endIso,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl max-w-2xl w-full p-6 shadow-xl max-h-[90vh] overflow-auto">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-bold">エントリーを編集</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
+        </div>
+
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">説明</label>
+            <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+
+          <DateTimeFields
+            date={date} start={start} end={end}
+            setDate={(v) => { setDate(v); setErrors({ ...errors, date: null }); }}
+            setStart={(v) => { setStart(v); setErrors({ ...errors, start: null }); }}
+            setEnd={(v) => { setEnd(v); setErrors({ ...errors, end: null }); }}
+            errors={errors}
+          />
+
+          <div className="flex flex-col md:flex-row md:items-center gap-2">
+            <ProjectPicker
+              project={project} projects={projects}
+              onSelect={setProject} onNewProject={onNewProject}
+              open={projectOpen} setOpen={setProjectOpen}
+            />
+            <div className="flex items-center gap-2 flex-wrap flex-1">
+              <IcTag size={16} className="text-slate-400" />
+              {tags.map(t => (
+                <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+                  {t}
+                  <button onClick={() => setTags(tags.filter(x => x !== t))} className="hover:text-rose-600"><IcX size={12} /></button>
+                </span>
+              ))}
+              <input type="text" placeholder="タグ追加..."
+                value={tagInput} onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }}
+                onBlur={addTag}
+                className="text-xs px-2 py-1 border border-slate-200 rounded-md focus:border-rose-400 focus:outline-none w-24" />
+            </div>
+          </div>
+
+          {!entry.end_at && (
+            <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              このエントリーは計測中です。終了時刻を入れて保存すると計測完了になります。
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 mt-6">
+          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+          <button onClick={handleSave} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">保存</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Reports: 期間プリセット + カスタム期間
+// ============================================================
+
+// プリセット名 → [from, to) の範囲(Dateオブジェクト)を返す
+// toは排他的（期間の翌日0時）
+const resolvePreset = (preset) => {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tomorrow = new Date(todayStart); tomorrow.setDate(tomorrow.getDate() + 1);
+
+  // 週の開始を月曜日に揃える
+  const weekStart = (base) => {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    const dow = d.getDay(); // 0=日, 1=月...
+    const diff = (dow === 0 ? -6 : 1 - dow); // 月曜までのオフセット
+    d.setDate(d.getDate() + diff);
+    return d;
+  };
+
+  switch (preset) {
+    case 'today': {
+      return { from: todayStart, to: tomorrow, label: '今日' };
+    }
+    case 'yesterday': {
+      const y = new Date(todayStart); y.setDate(y.getDate() - 1);
+      return { from: y, to: todayStart, label: '昨日' };
+    }
+    case 'this-week': {
+      const ws = weekStart(todayStart);
+      const we = new Date(ws); we.setDate(we.getDate() + 7);
+      return { from: ws, to: we, label: '今週' };
+    }
+    case 'last-week': {
+      const ws = weekStart(todayStart);
+      const lws = new Date(ws); lws.setDate(lws.getDate() - 7);
+      return { from: lws, to: ws, label: '先週' };
+    }
+    case 'this-month': {
+      const ms = new Date(now.getFullYear(), now.getMonth(), 1);
+      const me = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+      return { from: ms, to: me, label: '今月' };
+    }
+    case 'last-month': {
+      const ms = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const me = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { from: ms, to: me, label: '先月' };
+    }
+    case 'last-7': {
+      const f = new Date(todayStart); f.setDate(f.getDate() - 6);
+      return { from: f, to: tomorrow, label: '過去7日' };
+    }
+    case 'last-30': {
+      const f = new Date(todayStart); f.setDate(f.getDate() - 29);
+      return { from: f, to: tomorrow, label: '過去30日' };
+    }
+    case 'all':
+    default:
+      return { from: null, to: null, label: 'すべて' };
+  }
+};
+
+const PRESETS = [
+  ['today', '今日'],
+  ['yesterday', '昨日'],
+  ['this-week', '今週'],
+  ['last-week', '先週'],
+  ['this-month', '今月'],
+  ['last-month', '先月'],
+  ['last-7', '過去7日'],
+  ['last-30', '過去30日'],
+  ['all', 'すべて'],
+];
+
+function Reports({ entries, projects }) {
+  // rangeは { type:'preset', value:'last-7' } または { type:'custom', from:Date, to:Date }
+  const [range, setRange] = useState({ type: 'preset', value: 'last-7' });
+  const [customFromText, setCustomFromText] = useState('');
+  const [customToText, setCustomToText] = useState('');
+  const [customError, setCustomError] = useState(null);
+
+  // 現在の期間を [from, to) のDateペアに解決
+  const { from, to, label } = useMemo(() => {
+    if (range.type === 'preset') return resolvePreset(range.value);
+    // custom
+    const toExclusive = new Date(range.to);
+    toExclusive.setDate(toExclusive.getDate() + 1); // 終了日を含むため翌日0時を排他的上限に
+    return {
+      from: range.from,
+      to: toExclusive,
+      label: `${toDateInput(range.from)} 〜 ${toDateInput(range.to)}`,
+    };
+  }, [range]);
+
+  const applyCustom = () => {
+    const f = parseDateInput(customFromText);
+    const t = parseDateInput(customToText);
+    if (!f || !t) { setCustomError('日付の形式が正しくありません'); return; }
+    if (f > t) { setCustomError('開始日が終了日より後になっています'); return; }
+    setCustomError(null);
+    setRange({ type: 'custom', from: f, to: t });
+  };
+
+  const filtered = useMemo(() => {
+    return entries.filter(e => {
+      if (!e.end_at) return false;
+      const s = new Date(e.start_at);
+      if (from && s < from) return false;
+      if (to && s >= to)   return false;
+      return true;
+    });
+  }, [entries, from, to]);
+
+  const totalSec = filtered.reduce((s, e) => s + e.duration_sec, 0);
+
+  // 期間の日数（1日平均計算用）
+  const periodDays = useMemo(() => {
+    if (from && to) {
+      const ms = to.getTime() - from.getTime();
+      return Math.max(1, Math.round(ms / 86400000));
+    }
+    // 「すべて」の場合、実データの期間から算出
+    if (filtered.length === 0) return 1;
+    const dates = filtered.map(e => new Date(e.start_at));
+    const min = new Date(Math.min(...dates));
+    const max = new Date(Math.max(...dates));
+    const diff = (max - min) / 86400000;
+    return Math.max(1, Math.ceil(diff) + 1);
+  }, [from, to, filtered]);
+
+  const byProject = useMemo(() => {
+    const map = new Map();
+    for (const e of filtered) {
+      const key = e.project_id ?? 'none';
+      const project = e.project_id != null ? projects.find(p => p.id === e.project_id) : null;
+      if (!map.has(key)) map.set(key, {
+        name: project?.name ?? '(未割当)',
+        color: project?.color ?? '#9e9e9e',
+        total: 0,
+        entriesByDesc: new Map(),
+      });
+      const slot = map.get(key);
+      slot.total += e.duration_sec;
+      const desc = (e.description || '').trim() || '(名前なし)';
+      if (!slot.entriesByDesc.has(desc)) {
+        slot.entriesByDesc.set(desc, { desc, total: 0, count: 0 });
+      }
+      const descSlot = slot.entriesByDesc.get(desc);
+      descSlot.total += e.duration_sec;
+      descSlot.count += 1;
+    }
+    return [...map.values()]
+      .map(p => ({
+        ...p,
+        descendants: [...p.entriesByDesc.values()].sort((a, b) => b.total - a.total),
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [filtered, projects]);
+
+  // 何をしたか別ツリー:
+  //   プロジェクトありのエントリーはプロジェクト配下に「説明」としてぶら下げ、
+  //   プロジェクト未割当のエントリーは説明単位で根本レベルに並列配置する
+  const byTree = useMemo(() => {
+    const projectMap = new Map();
+    const unassignedMap = new Map();
+
+    for (const e of filtered) {
+      const desc = (e.description || '').trim() || '(名前なし)';
+
+      if (e.project_id == null) {
+        // プロジェクト未割当は説明でまとめて根本レベル
+        if (!unassignedMap.has(desc)) {
+          unassignedMap.set(desc, { type: 'desc', name: desc, total: 0, count: 0 });
+        }
+        const slot = unassignedMap.get(desc);
+        slot.total += e.duration_sec;
+        slot.count += 1;
+      } else {
+        const pid = e.project_id;
+        const project = projects.find(p => p.id === pid);
+        if (!projectMap.has(pid)) {
+          projectMap.set(pid, {
+            type: 'project',
+            name: project?.name ?? '(不明)',
+            color: project?.color ?? '#9e9e9e',
+            total: 0,
+            descendants: new Map(),
+          });
+        }
+        const pSlot = projectMap.get(pid);
+        pSlot.total += e.duration_sec;
+        if (!pSlot.descendants.has(desc)) {
+          pSlot.descendants.set(desc, { desc, total: 0, count: 0 });
+        }
+        const dSlot = pSlot.descendants.get(desc);
+        dSlot.total += e.duration_sec;
+        dSlot.count += 1;
+      }
+    }
+
+    // プロジェクトノードを配列化（descendants も配列化）
+    const projectNodes = [...projectMap.values()].map(p => ({
+      ...p,
+      descendants: [...p.descendants.values()].sort((a, b) => b.total - a.total),
+    }));
+
+    // 未割当の説明ノードを配列化
+    const descNodes = [...unassignedMap.values()];
+
+    // 全ノード（プロジェクト + 未割当説明）を時間降順にソート
+    return [...projectNodes, ...descNodes].sort((a, b) => b.total - a.total);
+  }, [filtered, projects]);
+
+  const byDay = useMemo(() => {
+    // 表示する日数を決定
+    let startDay, days;
+    if (from && to) {
+      startDay = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+      days = Math.max(1, Math.round((to - from) / 86400000));
+    } else {
+      // 「すべて」のときは直近30日固定
+      const end = new Date();
+      end.setHours(0,0,0,0);
+      startDay = new Date(end); startDay.setDate(startDay.getDate() - 29);
+      days = 30;
+    }
+    // 日数が多すぎる場合は週単位に集約
+    const weeklyMode = days > 62;
+    const map = new Map();
+
+    if (weeklyMode) {
+      // 週の月曜を基準にまとめる
+      const wkStart = (d) => {
+        const w = new Date(d);
+        const dow = w.getDay();
+        w.setDate(w.getDate() + (dow === 0 ? -6 : 1 - dow));
+        w.setHours(0,0,0,0);
+        return w;
+      };
+      const first = wkStart(startDay);
+      const last = new Date(startDay); last.setDate(last.getDate() + days);
+      for (let d = new Date(first); d < last; d.setDate(d.getDate() + 7)) {
+        map.set(isoDay(d), { day: `${d.getMonth()+1}/${d.getDate()}`, hours: 0 });
+      }
+      for (const e of filtered) {
+        const key = isoDay(wkStart(new Date(e.start_at)));
+        if (map.has(key)) map.get(key).hours += e.duration_sec / 3600;
+      }
+    } else {
+      for (let i = 0; i < days; i++) {
+        const d = new Date(startDay); d.setDate(d.getDate() + i);
+        map.set(isoDay(d), { day: `${d.getMonth()+1}/${d.getDate()}`, hours: 0 });
+      }
+      for (const e of filtered) {
+        const key = isoDay(new Date(e.start_at));
+        if (map.has(key)) map.get(key).hours += e.duration_sec / 3600;
+      }
+    }
+    return {
+      data: [...map.values()].map(v => ({ ...v, hours: Number(v.hours.toFixed(2)) })),
+      weeklyMode,
+    };
+  }, [filtered, from, to]);
+
+  const handleExport = () => {
+    const rows = [
+      ['Description','Project','Start','End','Duration (h:m:s)','Tags'],
+      ...filtered.map(e => [
+        e.description,
+        projects.find(p => p.id === e.project_id)?.name ?? '',
+        e.start_at, e.end_at,
+        fmtDuration(e.duration_sec),
+        (e.tags || []).join(', '),
+      ]),
+    ];
+    const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `time_entries_${isoDay(new Date())}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const isCustom = range.type === 'custom';
+
+  return (
+    <div className="mt-6 space-y-6">
+      {/* 期間選択 */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex flex-wrap gap-1">
+            {PRESETS.map(([k, label]) => {
+              const active = range.type === 'preset' && range.value === k;
+              return (
+                <button key={k} onClick={() => setRange({ type: 'preset', value: k })}
+                  className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
+                    active ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}>
+                  {label}
+                </button>
+              );
+            })}
+            <button onClick={() => {
+              // カスタム切替時は既存のfrom/toを入力欄に流し込む
+              if (from)     setCustomFromText(toDateInput(from));
+              if (to) {
+                const prev = new Date(to); prev.setDate(prev.getDate() - 1);
+                setCustomToText(toDateInput(prev));
+              }
+              setRange({ type: 'custom',
+                from: from || new Date(new Date().setDate(new Date().getDate() - 7)),
+                to: (to ? new Date(new Date(to).setDate(to.getDate() - 1)) : new Date()),
+              });
+            }}
+              className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
+                isCustom ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}>
+              カスタム期間
+            </button>
+          </div>
+          <button onClick={handleExport}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-white border border-slate-200 hover:bg-slate-50 rounded-lg">
+            <IcDownload size={16} />CSVエクスポート
+          </button>
+        </div>
+
+        {isCustom && (
+          <div className="mt-3 pt-3 border-t border-slate-100">
+            <div className="flex items-end gap-2 flex-wrap">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">開始日</label>
+                <input type="text" value={customFromText}
+                  onChange={(e) => setCustomFromText(e.target.value)}
+                  placeholder="例: 2026-04-01"
+                  className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none w-40" />
+              </div>
+              <div className="text-slate-400 mb-2">〜</div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">終了日</label>
+                <input type="text" value={customToText}
+                  onChange={(e) => setCustomToText(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') applyCustom(); }}
+                  placeholder="例: 2026-04-24"
+                  className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none w-40" />
+              </div>
+              <button onClick={applyCustom}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-700 text-white rounded-lg text-sm">適用</button>
+              {customError && <p className="text-xs text-rose-600 ml-2 mb-2">{customError}</p>}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-3 text-xs text-slate-500">
+          期間: <span className="font-medium text-slate-700">{label}</span>
+          {from && to && (
+            <span className="ml-2">({periodDays}日間)</span>
+          )}
+        </div>
+      </div>
+
+      {/* サマリー */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <StatCard label="合計時間" value={fmtDuration(totalSec)}
+          subtext={`${fmtDecimal(totalSec)} (${Math.round(totalSec/3600*10)/10} 時間)`} />
+        <StatCard label="エントリー数" value={filtered.length.toString()} subtext="件" />
+        <StatCard label="1日平均" value={fmtDurationShort(totalSec / periodDays)}
+          subtext={`${fmtDecimal(totalSec / periodDays)} · ${periodDays}日平均`} />
+      </div>
+
+      {/* 日別グラフ */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5">
+        <h3 className="font-semibold mb-4">
+          {byDay.weeklyMode ? '週別の稼働時間' : '日別の稼働時間'}
+        </h3>
+        {byDay.data.length === 0 || totalSec === 0 ? (
+          <p className="text-sm text-slate-400 py-12 text-center">この期間のデータがありません</p>
+        ) : (
+          <BarChart data={byDay.data} />
+        )}
+      </div>
+
+      {/* プロジェクト別 + 配分 */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <h3 className="font-semibold mb-4">プロジェクト別</h3>
+          {byProject.length === 0 ? <p className="text-sm text-slate-400 py-8 text-center">データがありません</p> : (
+            <div className="space-y-3">
+              {byProject.map(p => (
+                <ProjectTreeRow key={p.name} project={p} totalSec={totalSec} />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <h3 className="font-semibold mb-4">配分</h3>
+          {byProject.length === 0
+            ? <p className="text-sm text-slate-400 py-8 text-center">データがありません</p>
+            : <PieChart data={byProject} />
+          }
+        </div>
+      </div>
+
+      {/* 何をしたか別（ツリー構造） */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5">
+        <h3 className="font-semibold mb-4">
+          何をしたか別
+          <span className="text-xs font-normal text-slate-500 ml-2">
+            プロジェクト {byTree.filter(n => n.type === 'project').length} + 未割当 {byTree.filter(n => n.type === 'desc').length}
+          </span>
+        </h3>
+        {byTree.length === 0 ? (
+          <p className="text-sm text-slate-400 py-8 text-center">データがありません</p>
+        ) : (
+          <div className="space-y-3">
+            {byTree.map((node, i) => (
+              node.type === 'project' ? (
+                <ProjectTreeRow key={`p-${i}`} project={node} totalSec={totalSec} defaultExpanded={true} />
+              ) : (
+                <DescRow key={`d-${i}`} desc={node} totalSec={totalSec} />
+              )
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// プロジェクト別の展開可能な行（説明別の内訳を子として表示）
+function ProjectTreeRow({ project, totalSec, defaultExpanded = false }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const pct = totalSec > 0 ? (project.total / totalSec * 100) : 0;
+  const hasChildren = project.descendants && project.descendants.length > 0;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <button
+          onClick={() => hasChildren && setExpanded(!expanded)}
+          disabled={!hasChildren}
+          className="flex items-center gap-2 text-sm text-left flex-1 min-w-0 group">
+          {hasChildren ? (
+            <span className={`text-slate-400 transition-transform ${expanded ? 'rotate-90' : ''}`}>
+              <IcChev size={14} className="-rotate-90" />
+            </span>
+          ) : (
+            <span className="w-3.5" />
+          )}
+          <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: project.color }} />
+          <span className="font-medium group-hover:text-rose-600 truncate">{project.name}</span>
+          {hasChildren && (
+            <span className="text-xs text-slate-400 flex-shrink-0">({project.descendants.length})</span>
+          )}
+        </button>
+        <div className="flex items-center gap-3 flex-shrink-0 ml-2">
+          <span className="font-mono text-xs text-slate-500 tabular-nums">{fmtDecimal(project.total)}</span>
+          <span className="font-mono text-sm text-slate-700 tabular-nums w-20 text-right">
+            {fmtDuration(project.total)}
+          </span>
+        </div>
+      </div>
+      <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden ml-5">
+        <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: project.color }} />
+      </div>
+
+      {expanded && hasChildren && (
+        <div className="mt-2 ml-5 pl-4 border-l-2 border-slate-100 space-y-1.5">
+          {project.descendants.map(d => {
+            const childPct = project.total > 0 ? (d.total / project.total * 100) : 0;
+            return (
+              <div key={d.desc} className="py-1">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="truncate text-slate-700">{d.desc}</span>
+                    <span className="text-slate-400 flex-shrink-0">×{d.count}</span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0 ml-2">
+                    <span className="text-slate-400 tabular-nums">{childPct.toFixed(0)}%</span>
+                    <span className="font-mono text-slate-500 tabular-nums">{fmtDecimal(d.total)}</span>
+                    <span className="font-mono text-slate-700 tabular-nums w-16 text-right">
+                      {fmtDuration(d.total)}
+                    </span>
+                  </div>
+                </div>
+                <div className="h-0.5 bg-slate-100 rounded-full overflow-hidden mt-1">
+                  <div className="h-full rounded-full opacity-60"
+                    style={{ width: `${childPct}%`, backgroundColor: project.color }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 未割当の説明行（ツリーの根本レベルに並ぶ単独ノード）
+function DescRow({ desc, totalSec }) {
+  const pct = totalSec > 0 ? (desc.total / totalSec * 100) : 0;
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <div className="flex items-center gap-2 text-sm flex-1 min-w-0">
+          <span className="w-3.5" />
+          <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-slate-300" />
+          <span className="font-medium truncate">{desc.name}</span>
+          <span className="text-xs text-slate-400 flex-shrink-0">×{desc.count}</span>
+          <span className="text-xs text-slate-300 flex-shrink-0 italic">未割当</span>
+        </div>
+        <div className="flex items-center gap-3 flex-shrink-0 ml-2">
+          <span className="font-mono text-xs text-slate-500 tabular-nums">{fmtDecimal(desc.total)}</span>
+          <span className="font-mono text-sm text-slate-700 tabular-nums w-20 text-right">
+            {fmtDuration(desc.total)}
+          </span>
+        </div>
+      </div>
+      <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden ml-5">
+        <div className="h-full rounded-full bg-slate-400" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ label, value, subtext }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <div className="text-sm text-slate-500">{label}</div>
+      <div className="font-mono text-3xl font-bold mt-1 tabular-nums">{value}</div>
+      {subtext && <div className="text-xs text-slate-400 mt-1">{subtext}</div>}
+    </div>
+  );
+}
+
+// ============================================================
+// 認証ゲート: 認証状態に応じてApp/LoginScreen/SetupScreenを切り替える
+// ============================================================
+function AuthGate() {
+  const [state, setState] = useState('loading'); // loading/unconfigured/anonymous/authenticated/error
+  const [errorMsg, setErrorMsg] = useState(null);
+
+  const checkState = async () => {
+    try {
+      const res = await api.authState();
+      setState(res.state);
+      setErrorMsg(null);
+    } catch (e) {
+      setState('error');
+      setErrorMsg(e.message);
+    }
+  };
+
+  useEffect(() => { checkState(); }, []);
+
+  if (state === 'loading') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-400">
+        <div className="text-sm">読み込み中...</div>
+      </div>
+    );
+  }
+
+  if (state === 'error') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+        <div className="max-w-md w-full bg-white border border-rose-200 rounded-xl p-6 text-center">
+          <h2 className="text-lg font-semibold text-rose-700 mb-2">APIに接続できません</h2>
+          <p className="text-sm text-slate-600 mb-4">{errorMsg}</p>
+          <button onClick={checkState}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm">
+            再試行
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (state === 'unconfigured') {
+    return <SetupScreen onDone={() => setState('authenticated')} />;
+  }
+
+  if (state === 'anonymous') {
+    return <LoginScreen onLogin={() => setState('authenticated')} />;
+  }
+
+  // authenticated
+  return <App onLogout={() => setState('anonymous')} />;
+}
+
+// ============================================================
+// 初回セットアップ画面
+// ============================================================
+function SetupScreen({ onDone }) {
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm]   = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const submit = async () => {
+    setError(null);
+    if (password.length < 4) { setError('パスワードは4文字以上必要です'); return; }
+    if (password !== confirm) { setError('確認用パスワードが一致しません'); return; }
+    setBusy(true);
+    try {
+      await api.authSetup(password);
+      onDone();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+      <div className="max-w-md w-full">
+        <div className="text-center mb-6">
+          <div className="inline-flex w-12 h-12 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 items-center justify-center text-white mb-3">
+            <IcClock size={24} />
+          </div>
+          <h1 className="text-2xl font-bold">TimeTrackerへようこそ</h1>
+          <p className="text-sm text-slate-500 mt-2">初回セットアップ: 管理パスワードを設定してください</p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-3">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">パスワード</label>
+            <input type="password" value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoFocus autoComplete="new-password"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">パスワード（確認）</label>
+            <input type="password" value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+              autoComplete="new-password"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          </div>
+          {error && <p className="text-sm text-rose-600">{error}</p>}
+          <button onClick={submit} disabled={busy || !password}
+            className="w-full px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg font-medium">
+            {busy ? '設定中...' : 'パスワードを設定してログイン'}
+          </button>
+          <p className="text-xs text-slate-400 text-center mt-2">
+            設定されたパスワードはbcryptでハッシュ化され、config.phpに保存されます。
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// ログイン画面
+// ============================================================
+function LoginScreen({ onLogin }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const submit = async () => {
+    if (!password) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await api.authLogin(password);
+      onLogin();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+      setPassword('');
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+      <div className="max-w-sm w-full">
+        <div className="text-center mb-6">
+          <div className="inline-flex w-12 h-12 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 items-center justify-center text-white mb-3">
+            <IcClock size={24} />
+          </div>
+          <h1 className="text-xl font-bold">TimeTracker</h1>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-3">
+          <label className="block text-sm font-medium text-slate-700">パスワード</label>
+          <input type="password" value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+            autoFocus autoComplete="current-password"
+            className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
+          {error && <p className="text-sm text-rose-600">{error}</p>}
+          <button onClick={submit} disabled={busy || !password}
+            className="w-full px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg font-medium">
+            {busy ? 'ログイン中...' : 'ログイン'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<AuthGate />);
+</script>
+</body>
+</html>
