@@ -18,10 +18,356 @@
 <div id="root"></div>
 
 <script type="text/babel" data-type="module">
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useMemo, useContext, createContext } = React;
 
 // 同一ディレクトリのAPIに相対で当てる
 const API_BASE = './api';
+
+// ============================================================
+// i18n: 多言語対応
+// ============================================================
+const LOCALE_STORAGE_KEY = 'timetracker_locale';
+const DEFAULT_LOCALE = 'ja';
+
+const LOCALES = [
+  { code: 'ja', label: '日本語', dateLocale: 'ja-JP' },
+  { code: 'en', label: 'English', dateLocale: 'en-US' },
+];
+
+const messages = {
+  ja: {
+    // ヘッダー・共通
+    'header.timer':        'Timer',
+    'header.reports':      'Reports',
+    'header.projects':     'Projects',
+    'header.tags':         'Tags',
+    'header.language':     '言語',
+    'header.logout':       'ログアウト',
+
+    'common.cancel':       'キャンセル',
+    'common.save':         '保存',
+    'common.create':       '作成',
+    'common.delete':       '削除',
+    'common.edit':         '編集',
+    'common.close':        '閉じる',
+    'common.loading':      '読み込み中...',
+    'common.retry':        '再試行',
+    'common.add':          '追加',
+    'common.none':         'なし',
+    'common.unnamed':      '(名前なし)',
+    'common.unassigned':   '(未割当)',
+    'common.optional':     '(任意)',
+
+    // タイマーバー
+    'timer.placeholder':           '何に取り組みますか？',
+    'timer.project_placeholder':   'プロジェクト',
+    'timer.no_project':            '(プロジェクトなし)',
+    'timer.new_project':           '新しいプロジェクト',
+    'timer.tag_placeholder':       'タグ追加...',
+    'timer.start':                 '開始',
+    'timer.stop':                  '停止',
+    'timer.add_manual':            '時間を指定して追加',
+    'timer.close_manual':          '手動追加を閉じる',
+
+    // 手動エントリー追加
+    'manual.title':       '時間を指定して追加',
+    'manual.description': '何をしましたか？',
+    'manual.add':         '追加',
+
+    // 日付・時刻フィールド
+    'datetime.date':       '日付',
+    'datetime.start':      '開始',
+    'datetime.end':        '終了',
+    'datetime.duration':   '継続',
+    'datetime.date_placeholder':  '例: 2026-04-24 または 4/24',
+    'datetime.error.date': '日付の形式が正しくありません',
+    'datetime.error.time': '時刻の形式が正しくありません',
+
+    // エントリー一覧
+    'entries.empty':         'まだ記録がありません。上のバーでタイマーを開始しましょう。',
+    'entries.total':         '合計 {value}',
+    'entries.edit_title':    '時刻を編集',
+    'entries.edit_detail':   '詳細編集',
+    'entries.resume':        '同じ内容で再開',
+    'entries.edit_desc':     'ダブルクリックで説明を編集',
+    'entries.confirm_delete':'このエントリーを削除しますか？',
+
+    // エントリー編集モーダル
+    'entry_edit.title':       'エントリーを編集',
+    'entry_edit.description': '説明',
+    'entry_edit.running_warning': 'このエントリーは計測中です。終了時刻を入れて保存すると計測完了になります。',
+
+    // プロジェクトモーダル
+    'project.new_title':   '新しいプロジェクト',
+    'project.edit_title':  'プロジェクトを編集',
+    'project.name':        '名前',
+    'project.client':      'クライアント',
+    'project.color':       'カラー',
+    'project.archived':    'アーカイブ済み',
+    'project.unknown_color': '現在の色(パレット外)',
+
+    // プロジェクト一覧
+    'projects.title':        'プロジェクト一覧',
+    'projects.active_count': '{n} アクティブ',
+    'projects.archived_count': '/ {n} アーカイブ済み',
+    'projects.show_archived':'アーカイブ済みを表示',
+    'projects.new':          '新規プロジェクト',
+    'projects.empty':        'アクティブなプロジェクトがありません',
+    'projects.empty_all':    'プロジェクトがありません',
+    'projects.create_first': '最初のプロジェクトを作る',
+    'projects.archive':      'アーカイブ',
+    'projects.restore':      '復元',
+    'projects.restore_action': '復元する',
+    'projects.entries_count': '{n}件',
+    'projects.duplicate_error': '同名のプロジェクトが既に存在します',
+
+    // タグ一覧
+    'tags.title':           'タグ一覧',
+    'tags.active_count':    '{n} アクティブ',
+    'tags.archived_count':  '/ {n} アーカイブ済み',
+    'tags.new_placeholder': '新しいタグ名を入力してEnter...',
+    'tags.empty':           'アクティブなタグがありません',
+    'tags.empty_all':       'タグがありません',
+    'tags.edit_title':      'タグを編集',
+    'tags.edit_help':       '名前を変更すると、このタグが付いた過去のエントリーすべてに反映されます。',
+    'tags.duplicate_error': '同名のタグが既に存在します',
+
+    // レポート
+    'reports.preset.today':       '今日',
+    'reports.preset.yesterday':   '昨日',
+    'reports.preset.this-week':   '今週',
+    'reports.preset.last-week':   '先週',
+    'reports.preset.this-month':  '今月',
+    'reports.preset.last-month':  '先月',
+    'reports.preset.last-7':      '過去7日',
+    'reports.preset.last-30':     '過去30日',
+    'reports.preset.all':         'すべて',
+    'reports.preset.custom':      'カスタム期間',
+    'reports.custom.from':        '開始日',
+    'reports.custom.to':          '終了日',
+    'reports.custom.apply':       '適用',
+    'reports.custom.from_placeholder': '例: 2026-04-01',
+    'reports.custom.to_placeholder':   '例: 2026-04-24',
+    'reports.custom.invalid_date':     '日付の形式が正しくありません',
+    'reports.custom.invalid_range':    '開始日が終了日より後になっています',
+    'reports.range_label':        '期間:',
+    'reports.days_count':         '({n}日間)',
+    'reports.export_csv':         'CSVエクスポート',
+    'reports.total_time':         '合計時間',
+    'reports.total_hours':        '{value} ({h} 時間)',
+    'reports.entry_count':        'エントリー数',
+    'reports.entry_count_unit':   '件',
+    'reports.daily_avg':          '1日平均',
+    'reports.daily_avg_subtext':  '{value} · {n}日平均',
+    'reports.daily_chart':        '日別の稼働時間',
+    'reports.weekly_chart':       '週別の稼働時間',
+    'reports.empty_period':       'この期間のデータがありません',
+    'reports.by_project':         'プロジェクト別',
+    'reports.distribution':       '配分',
+    'reports.no_data':            'データがありません',
+    'reports.by_description':     '何をしたか別',
+    'reports.tree_summary':       'プロジェクト {p} + 未割当 {d}',
+    'reports.archived_label':     '未割当',
+    'reports.count_x':            '×{n}',
+
+    // 認証
+    'auth.welcome':       'TimeTrackerへようこそ',
+    'auth.setup_subtitle':'初回セットアップ: 管理パスワードを設定してください',
+    'auth.password':      'パスワード',
+    'auth.password_confirm': 'パスワード（確認）',
+    'auth.password_min':  'パスワードは4文字以上必要です',
+    'auth.password_mismatch': '確認用パスワードが一致しません',
+    'auth.setup_submit':  'パスワードを設定してログイン',
+    'auth.setup_busy':    '設定中...',
+    'auth.setup_note':    '設定されたパスワードはbcryptでハッシュ化され、config.phpに保存されます。',
+    'auth.login_submit':  'ログイン',
+    'auth.login_busy':    'ログイン中...',
+    'auth.api_error':     'APIに接続できません',
+
+    // エラー
+    'error.api_failed': 'APIに接続できません: {message}',
+    'error.unauthorized': '認証が必要です',
+  },
+  en: {
+    'header.timer':        'Timer',
+    'header.reports':      'Reports',
+    'header.projects':     'Projects',
+    'header.tags':         'Tags',
+    'header.language':     'Language',
+    'header.logout':       'Logout',
+
+    'common.cancel':       'Cancel',
+    'common.save':         'Save',
+    'common.create':       'Create',
+    'common.delete':       'Delete',
+    'common.edit':         'Edit',
+    'common.close':        'Close',
+    'common.loading':      'Loading...',
+    'common.retry':        'Retry',
+    'common.add':          'Add',
+    'common.none':         'None',
+    'common.unnamed':      '(unnamed)',
+    'common.unassigned':   '(unassigned)',
+    'common.optional':     '(optional)',
+
+    'timer.placeholder':           'What are you working on?',
+    'timer.project_placeholder':   'Project',
+    'timer.no_project':            '(no project)',
+    'timer.new_project':           'New project',
+    'timer.tag_placeholder':       'Add tag...',
+    'timer.start':                 'Start',
+    'timer.stop':                  'Stop',
+    'timer.add_manual':            'Add time entry manually',
+    'timer.close_manual':          'Close manual entry',
+
+    'manual.title':       'Add time entry manually',
+    'manual.description': 'What did you do?',
+    'manual.add':         'Add',
+
+    'datetime.date':       'Date',
+    'datetime.start':      'Start',
+    'datetime.end':        'End',
+    'datetime.duration':   'Duration',
+    'datetime.date_placeholder':  'e.g. 2026-04-24 or 4/24',
+    'datetime.error.date': 'Invalid date format',
+    'datetime.error.time': 'Invalid time format',
+
+    'entries.empty':         'No entries yet. Start a timer above.',
+    'entries.total':         'Total {value}',
+    'entries.edit_title':    'Edit time',
+    'entries.edit_detail':   'Edit details',
+    'entries.resume':        'Resume with same content',
+    'entries.edit_desc':     'Double-click to edit description',
+    'entries.confirm_delete':'Delete this entry?',
+
+    'entry_edit.title':       'Edit entry',
+    'entry_edit.description': 'Description',
+    'entry_edit.running_warning': 'This entry is running. Saving with an end time will complete the entry.',
+
+    'project.new_title':   'New project',
+    'project.edit_title':  'Edit project',
+    'project.name':        'Name',
+    'project.client':      'Client',
+    'project.color':       'Color',
+    'project.archived':    'Archived',
+    'project.unknown_color': 'Current color (not in palette)',
+
+    'projects.title':        'Projects',
+    'projects.active_count': '{n} active',
+    'projects.archived_count': '/ {n} archived',
+    'projects.show_archived':'Show archived',
+    'projects.new':          'New project',
+    'projects.empty':        'No active projects',
+    'projects.empty_all':    'No projects',
+    'projects.create_first': 'Create your first project',
+    'projects.archive':      'Archive',
+    'projects.restore':      'Restore',
+    'projects.restore_action': 'Restore',
+    'projects.entries_count': '{n} entries',
+    'projects.duplicate_error': 'A project with the same name already exists',
+
+    'tags.title':           'Tags',
+    'tags.active_count':    '{n} active',
+    'tags.archived_count':  '/ {n} archived',
+    'tags.new_placeholder': 'Enter new tag name and press Enter...',
+    'tags.empty':           'No active tags',
+    'tags.empty_all':       'No tags',
+    'tags.edit_title':      'Edit tag',
+    'tags.edit_help':       'Renaming will apply to all past entries with this tag.',
+    'tags.duplicate_error': 'A tag with the same name already exists',
+
+    'reports.preset.today':       'Today',
+    'reports.preset.yesterday':   'Yesterday',
+    'reports.preset.this-week':   'This week',
+    'reports.preset.last-week':   'Last week',
+    'reports.preset.this-month':  'This month',
+    'reports.preset.last-month':  'Last month',
+    'reports.preset.last-7':      'Last 7 days',
+    'reports.preset.last-30':     'Last 30 days',
+    'reports.preset.all':         'All time',
+    'reports.preset.custom':      'Custom range',
+    'reports.custom.from':        'From',
+    'reports.custom.to':          'To',
+    'reports.custom.apply':       'Apply',
+    'reports.custom.from_placeholder': 'e.g. 2026-04-01',
+    'reports.custom.to_placeholder':   'e.g. 2026-04-24',
+    'reports.custom.invalid_date':     'Invalid date format',
+    'reports.custom.invalid_range':    'Start date is after end date',
+    'reports.range_label':        'Range:',
+    'reports.days_count':         '({n} days)',
+    'reports.export_csv':         'Export CSV',
+    'reports.total_time':         'Total time',
+    'reports.total_hours':        '{value} ({h} hours)',
+    'reports.entry_count':        'Entries',
+    'reports.entry_count_unit':   'entries',
+    'reports.daily_avg':          'Daily average',
+    'reports.daily_avg_subtext':  '{value} · {n}-day average',
+    'reports.daily_chart':        'Daily activity',
+    'reports.weekly_chart':       'Weekly activity',
+    'reports.empty_period':       'No data for this period',
+    'reports.by_project':         'By project',
+    'reports.distribution':       'Distribution',
+    'reports.no_data':            'No data',
+    'reports.by_description':     'By description',
+    'reports.tree_summary':       'Projects: {p} + Unassigned: {d}',
+    'reports.archived_label':     'unassigned',
+    'reports.count_x':            '×{n}',
+
+    'auth.welcome':       'Welcome to TimeTracker',
+    'auth.setup_subtitle':'Initial setup: choose an admin password',
+    'auth.password':      'Password',
+    'auth.password_confirm': 'Password (confirm)',
+    'auth.password_min':  'Password must be at least 4 characters',
+    'auth.password_mismatch': 'Passwords do not match',
+    'auth.setup_submit':  'Set password and log in',
+    'auth.setup_busy':    'Setting up...',
+    'auth.setup_note':    'The password will be bcrypt-hashed and stored in config.php.',
+    'auth.login_submit':  'Log in',
+    'auth.login_busy':    'Logging in...',
+    'auth.api_error':     'Cannot connect to API',
+
+    'error.api_failed': 'Cannot connect to API: {message}',
+    'error.unauthorized': 'Authentication required',
+  },
+};
+
+// 現在のロケールを保持するコンテキスト
+const LocaleContext = createContext({
+  locale: DEFAULT_LOCALE,
+  setLocale: () => {},
+  t: (key, params) => key,
+  dateLocale: 'ja-JP',
+});
+
+// 翻訳関数（{key}形式のプレースホルダ展開対応）
+function translate(locale, key, params) {
+  const dict = messages[locale] || messages[DEFAULT_LOCALE];
+  let text = dict[key];
+  if (text === undefined) {
+    // フォールバック: 日本語辞書を試す
+    text = (messages[DEFAULT_LOCALE] || {})[key];
+  }
+  if (text === undefined) return key;
+  if (params) {
+    text = text.replace(/\{(\w+)\}/g, (m, name) =>
+      params[name] !== undefined ? String(params[name]) : m);
+  }
+  return text;
+}
+
+// useTranslation hook相当
+function useT() {
+  return useContext(LocaleContext);
+}
+
+// 永続化されたロケールを取得
+function loadStoredLocale() {
+  try {
+    const v = localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (v && LOCALES.some(l => l.code === v)) return v;
+  } catch {}
+  return DEFAULT_LOCALE;
+}
 
 // ============================================================
 // ユーティリティ
@@ -44,12 +390,12 @@ const fmtDecimal = (sec) => {
   const hours = Math.max(0, sec) / 3600;
   return `${hours.toFixed(2)}h`;
 };
-const fmtTime = (iso) => {
+const fmtTime = (iso, dateLocale = 'ja-JP') => {
   if (!iso) return '--:--';
-  return new Date(iso).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit' });
 };
-const fmtDate = (iso) => {
-  return new Date(iso).toLocaleDateString('ja-JP', { month: 'short', day: 'numeric', weekday: 'short' });
+const fmtDate = (iso, dateLocale = 'ja-JP') => {
+  return new Date(iso).toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', weekday: 'short' });
 };
 const isoDay = (d) => {
   const y = d.getFullYear();
@@ -154,20 +500,10 @@ const api = (() => {
       ...opts,
     });
     if (res.status === 401) {
-      // 未認証 → ログイン画面へ
-      const next = encodeURIComponent(window.location.pathname + window.location.search);
-      window.location.href = 'login.php?next=' + next;
-      throw new Error('認証が必要です');
-    }
-    if (res.status === 503) {
-      // 未セットアップの可能性 → setup.php
-      try {
-        const body = await res.clone().json();
-        if (body.code === 'setup_required') {
-          window.location.href = 'setup.php';
-          throw new Error('セットアップが必要です');
-        }
-      } catch { /* JSONでなければ通常エラーへ */ }
+      // 未認証 → AuthGateが状態を再取得してログイン画面を出せるようにフラグを付ける
+      const err = new Error(translate(loadStoredLocale(), 'error.unauthorized'));
+      err.code = 'unauthorized';
+      throw err;
     }
     if (!res.ok) {
       let msg;
@@ -227,6 +563,7 @@ const IcArchive = (p) => <Icon {...p}><polyline points="21 8 21 21 3 21 3 8"/><r
 const IcRestore = (p) => <Icon {...p}><polyline points="3 7 3 19 21 19 21 7"/><path d="M12 3v10"/><polyline points="8 7 12 3 16 7"/></Icon>;
 // ログアウト: ドアから出る矢印
 const IcLogout = (p) => <Icon {...p}><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></Icon>;
+const IcGlobe  = (p) => <Icon {...p}><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></Icon>;
 
 // ============================================================
 // 自前SVGチャート（Recharts不要）
@@ -356,6 +693,7 @@ function PieChart({ data, size = 240 }) {
 // App
 // ============================================================
 function App({ onLogout }) {
+  const { t } = useT();
   const [view, setView] = useState('timer');
   const [entries, setEntries] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -397,7 +735,7 @@ function App({ onLogout }) {
           onLogout();
           return;
         }
-        setError(`APIに接続できません: ${e.message}`);
+        setError(t('error.api_failed', { message: e.message }));
       }
     })();
   }, []);
@@ -419,9 +757,9 @@ function App({ onLogout }) {
 
   useEffect(() => {
     document.title = current
-      ? `${fmtDuration(elapsed)} · ${current.description || '(名前なし)'}`
+      ? `${fmtDuration(elapsed)} · ${current.description || t('common.unnamed')}`
       : 'TimeTracker';
-  }, [current, elapsed]);
+  }, [current, elapsed, t]);
 
   const refresh = async () => {
     try {
@@ -485,7 +823,7 @@ function App({ onLogout }) {
     setTagInput('');
   };
 
-  const handleRemoveTag = (t) => setSelectedTags(selectedTags.filter(x => x !== t));
+  const handleRemoveTag = (tag) => setSelectedTags(selectedTags.filter(x => x !== tag));
 
   const groupedEntries = useMemo(() => {
     const map = new Map();
@@ -529,7 +867,7 @@ function App({ onLogout }) {
               onClick={() => setShowManualEntry(v => !v)}
               className="text-sm text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5">
               <IcPlus size={14} />
-              {showManualEntry ? '手動追加を閉じる' : '時間を指定して追加'}
+              {showManualEntry ? t('timer.close_manual') : t('timer.add_manual')}
             </button>
           </div>
 
@@ -606,7 +944,7 @@ function App({ onLogout }) {
 
       {confirmDelete && (
         <ConfirmModal
-          message="このエントリーを削除しますか？"
+          message={t('entries.confirm_delete')}
           onCancel={() => setConfirmDelete(null)}
           onConfirm={() => handleDelete(confirmDelete)}
         />
@@ -632,6 +970,10 @@ function App({ onLogout }) {
 }
 
 function Header({ view, setView, onLogout }) {
+  const { t, locale, setLocale } = useT();
+  const [langOpen, setLangOpen] = useState(false);
+  const currentLang = LOCALES.find(l => l.code === locale) || LOCALES[0];
+
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
       <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
@@ -644,28 +986,52 @@ function Header({ view, setView, onLogout }) {
         <nav className="flex gap-1 bg-slate-100 rounded-lg p-1 min-w-0">
           <button onClick={() => setView('timer')}
             className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'timer' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
-            <IcClock size={14} /><span className="hidden sm:inline">Timer</span>
+            <IcClock size={14} /><span className="hidden sm:inline">{t('header.timer')}</span>
           </button>
           <button onClick={() => setView('reports')}
             className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'reports' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
-            <IcBar size={14} /><span className="hidden sm:inline">Reports</span>
+            <IcBar size={14} /><span className="hidden sm:inline">{t('header.reports')}</span>
           </button>
           <button onClick={() => setView('projects')}
             className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'projects' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
-            <IcFolder size={14} /><span className="hidden sm:inline">Projects</span>
+            <IcFolder size={14} /><span className="hidden sm:inline">{t('header.projects')}</span>
           </button>
           <button onClick={() => setView('tags')}
             className={`px-3 py-1.5 text-sm font-medium rounded-md transition inline-flex items-center gap-1.5 ${view === 'tags' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
-            <IcTag size={14} /><span className="hidden sm:inline">Tags</span>
+            <IcTag size={14} /><span className="hidden sm:inline">{t('header.tags')}</span>
           </button>
         </nav>
-        {onLogout && (
-          <button onClick={onLogout}
-            className="text-slate-400 hover:text-rose-600 p-1.5 flex-shrink-0"
-            title="ログアウト">
-            <IcLogout size={18} />
-          </button>
-        )}
+        <div className="flex items-center gap-1 flex-shrink-0">
+          <div className="relative">
+            <button onClick={() => setLangOpen(!langOpen)}
+              className="text-slate-500 hover:text-slate-900 px-2 py-1.5 inline-flex items-center gap-1 text-sm"
+              title={t('header.language')}>
+              <IcGlobe size={16} />
+              <span className="hidden sm:inline">{currentLang.label}</span>
+              <IcChev size={14} />
+            </button>
+            {langOpen && (<>
+              <div className="fixed inset-0 z-10" onClick={() => setLangOpen(false)} />
+              <div className="absolute right-0 mt-1 w-40 bg-white border border-slate-200 rounded-lg shadow-lg z-20 overflow-hidden">
+                {LOCALES.map(l => (
+                  <button key={l.code}
+                    onClick={() => { setLocale(l.code); setLangOpen(false); }}
+                    className={`w-full px-3 py-2 text-left text-sm hover:bg-slate-50 flex items-center justify-between ${l.code === locale ? 'bg-rose-50 text-rose-700 font-medium' : 'text-slate-700'}`}>
+                    <span>{l.label}</span>
+                    {l.code === locale && <IcCheck size={14} />}
+                  </button>
+                ))}
+              </div>
+            </>)}
+          </div>
+          {onLogout && (
+            <button onClick={onLogout}
+              className="text-slate-400 hover:text-rose-600 p-1.5"
+              title={t('header.logout')}>
+              <IcLogout size={18} />
+            </button>
+          )}
+        </div>
       </div>
     </header>
   );
@@ -677,6 +1043,7 @@ function TimerBar({
   selectedTags, tagInput, setTagInput, onAddTag, onRemoveTag,
   onStart, onStop, onNewProject, projectOpen, setProjectOpen,
 }) {
+  const { t } = useT();
   const running = !!current;
   const displayDescription = running ? current.description : description;
   const displayProject = running ? projects.find(p => p.id === current.project_id) : selectedProject;
@@ -685,7 +1052,7 @@ function TimerBar({
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 mt-6 p-4">
       <div className="flex flex-col md:flex-row md:items-center gap-3">
-        <input type="text" placeholder="何に取り組みますか？"
+        <input type="text" placeholder={t('timer.placeholder')}
           value={displayDescription}
           onChange={(e) => !running && setDescription(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && !running && onStart()}
@@ -705,25 +1072,25 @@ function TimerBar({
           {running ? (
             <button onClick={onStop}
               className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-700 transition flex items-center justify-center text-white shadow-md"
-              aria-label="停止"><IcSquare size={18} /></button>
+              aria-label={t('timer.stop')}><IcSquare size={18} /></button>
           ) : (
             <button onClick={onStart} disabled={!description.trim()}
               className="w-12 h-12 rounded-full bg-emerald-500 hover:bg-emerald-600 disabled:bg-slate-300 disabled:cursor-not-allowed transition flex items-center justify-center text-white shadow-md"
-              aria-label="開始"><IcPlay size={18} className="ml-0.5" /></button>
+              aria-label={t('timer.start')}><IcPlay size={18} className="ml-0.5" /></button>
           )}
         </div>
       </div>
 
       <div className="mt-3 flex items-center gap-2 flex-wrap">
         <IcTag size={16} className="text-slate-400" />
-        {displayTags.map(t => (
-          <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
-            {t}
-            {!running && <button onClick={() => onRemoveTag(t)} className="hover:text-rose-600"><IcX size={12} /></button>}
+        {displayTags.map(tag => (
+          <span key={tag} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+            {tag}
+            {!running && <button onClick={() => onRemoveTag(tag)} className="hover:text-rose-600"><IcX size={12} /></button>}
           </span>
         ))}
         {!running && (
-          <input type="text" placeholder="タグ追加..."
+          <input type="text" placeholder={t('timer.tag_placeholder')}
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAddTag(); } }}
@@ -737,6 +1104,7 @@ function TimerBar({
 }
 
 function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, open, setOpen }) {
+  const { t } = useT();
   return (
     <div className="relative">
       <button onClick={() => !disabled && setOpen(!open)} disabled={disabled}
@@ -746,7 +1114,7 @@ function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, op
           <span className="text-sm text-slate-900 flex-1 text-left truncate">{project.name}</span>
         </>) : (<>
           <IcFolder size={16} className="text-slate-400" />
-          <span className="text-sm text-slate-500 flex-1 text-left">プロジェクト</span>
+          <span className="text-sm text-slate-500 flex-1 text-left">{t('timer.project_placeholder')}</span>
         </>)}
         <IcChev size={16} className="text-slate-400" />
       </button>
@@ -754,7 +1122,7 @@ function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, op
         <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
         <div className="absolute left-0 mt-1 w-64 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-lg shadow-lg z-20 max-h-80 overflow-auto">
           <button onClick={() => { onSelect(null); setOpen(false); }}
-            className="w-full px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50">(プロジェクトなし)</button>
+            className="w-full px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50">{t('timer.no_project')}</button>
           {projects.map(p => (
             <button key={p.id} onClick={() => { onSelect(p); setOpen(false); }}
               className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50 flex items-center gap-2">
@@ -765,7 +1133,7 @@ function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, op
           ))}
           <button onClick={() => { setOpen(false); onNewProject(); }}
             className="w-full px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-50 border-t border-slate-100 flex items-center gap-2">
-            <IcPlus size={16} />新しいプロジェクト
+            <IcPlus size={16} />{t('timer.new_project')}
           </button>
         </div>
       </>)}
@@ -774,11 +1142,12 @@ function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, op
 }
 
 function EntryList({ groups, projects, onResume, onDelete, editingId, setEditingId, onEdit, onUpdate }) {
+  const { t, dateLocale } = useT();
   if (groups.length === 0) {
     return (
       <div className="mt-8 text-center py-16 text-slate-400">
         <div className="inline-block mb-3 opacity-30"><IcClock size={48} /></div>
-        <p>まだ記録がありません。上のバーでタイマーを開始しましょう。</p>
+        <p>{t('entries.empty')}</p>
       </div>
     );
   }
@@ -789,8 +1158,8 @@ function EntryList({ groups, projects, onResume, onDelete, editingId, setEditing
         return (
           <div key={day}>
             <div className="flex items-center justify-between px-1 mb-2">
-              <h3 className="text-sm font-semibold text-slate-700">{fmtDate(day)}</h3>
-              <span className="text-sm text-slate-500 font-mono">合計 {fmtDurationShort(total)}</span>
+              <h3 className="text-sm font-semibold text-slate-700">{fmtDate(day, dateLocale)}</h3>
+              <span className="text-sm text-slate-500 font-mono">{t('entries.total', { value: fmtDurationShort(total) })}</span>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
               {items.map(e => (
@@ -809,6 +1178,7 @@ function EntryList({ groups, projects, onResume, onDelete, editingId, setEditing
 }
 
 function EntryRow({ entry, projects, onResume, onDelete, onEdit, editing, setEditing, onUpdate }) {
+  const { t, dateLocale } = useT();
   const project = projects.find(p => p.id === entry.project_id);
   const [desc, setDesc] = useState(entry.description);
   useEffect(() => { setDesc(entry.description); }, [entry.description, editing]);
@@ -827,8 +1197,8 @@ function EntryRow({ entry, projects, onResume, onDelete, onEdit, editing, setEdi
         ) : (
           <div className="truncate font-medium text-slate-900 cursor-text"
                onDoubleClick={() => setEditing(true)}
-               title="ダブルクリックで説明を編集">
-            {entry.description || <span className="italic text-slate-400">(名前なし)</span>}
+               title={t('entries.edit_desc')}>
+            {entry.description || <span className="italic text-slate-400">{t('common.unnamed')}</span>}
           </div>
         )}
         <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500">
@@ -837,19 +1207,19 @@ function EntryRow({ entry, projects, onResume, onDelete, onEdit, editing, setEdi
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: project.color }} />{project.name}
             </span>
           )}
-          {entry.tags?.map(t => <span key={t} className="px-1.5 py-0.5 bg-slate-100 rounded text-slate-600">#{t}</span>)}
+          {entry.tags?.map(tag => <span key={tag} className="px-1.5 py-0.5 bg-slate-100 rounded text-slate-600">#{tag}</span>)}
         </div>
       </div>
       <button onClick={() => onEdit(entry)}
               className="text-xs text-slate-500 tabular-nums hidden sm:block hover:text-rose-600 hover:underline"
-              title="クリックで時刻を編集">
-        {fmtTime(entry.start_at)} – {fmtTime(entry.end_at)}
+              title={t('entries.edit_title')}>
+        {fmtTime(entry.start_at, dateLocale)} – {fmtTime(entry.end_at, dateLocale)}
       </button>
       <div className="font-mono text-sm tabular-nums font-semibold text-slate-900 w-20 text-right">{fmtDuration(entry.duration_sec)}</div>
       <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
-        <button onClick={() => onEdit(entry)} className="p-1.5 text-slate-400 hover:text-slate-700" title="詳細編集"><IcEdit size={16} /></button>
-        <button onClick={() => onResume(entry)} className="p-1.5 text-slate-400 hover:text-emerald-600" title="再開"><IcPlay size={16} /></button>
-        <button onClick={() => onDelete(entry.id)} className="p-1.5 text-slate-400 hover:text-rose-600" title="削除"><IcTrash size={16} /></button>
+        <button onClick={() => onEdit(entry)} className="p-1.5 text-slate-400 hover:text-slate-700" title={t('entries.edit_detail')}><IcEdit size={16} /></button>
+        <button onClick={() => onResume(entry)} className="p-1.5 text-slate-400 hover:text-emerald-600" title={t('entries.resume')}><IcPlay size={16} /></button>
+        <button onClick={() => onDelete(entry.id)} className="p-1.5 text-slate-400 hover:text-rose-600" title={t('common.delete')}><IcTrash size={16} /></button>
       </div>
     </div>
   );
@@ -859,26 +1229,27 @@ function EntryRow({ entry, projects, onResume, onDelete, onEdit, editing, setEdi
 const PROJECT_COLORS = ['#e91e63','#f44336','#ff9800','#ffc107','#4caf50','#00bcd4','#2196f3','#3f51b5','#9c27b0','#795548'];
 
 function ProjectModal({ onClose, onCreate }) {
+  const { t } = useT();
   const [name, setName] = useState('');
   const [color, setColor] = useState('#e91e63');
   const [client, setClient] = useState('');
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
-        <h2 className="text-lg font-bold mb-4">新しいプロジェクト</h2>
+        <h2 className="text-lg font-bold mb-4">{t('project.new_title')}</h2>
         <div className="space-y-3">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">名前</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.name')}</label>
             <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">クライアント (任意)</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.client')} {t('common.optional')}</label>
             <input type="text" value={client} onChange={(e)=>setClient(e.target.value)}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">カラー</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.color')}</label>
             <div className="flex gap-2 flex-wrap">
               {PROJECT_COLORS.map(c => (
                 <button key={c} onClick={()=>setColor(c)}
@@ -889,10 +1260,10 @@ function ProjectModal({ onClose, onCreate }) {
           </div>
         </div>
         <div className="flex justify-end gap-2 mt-6">
-          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
           <button onClick={()=> name.trim() && onCreate({ name: name.trim(), color, client: client.trim() || null })}
             disabled={!name.trim()}
-            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">作成</button>
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">{t('common.create')}</button>
         </div>
       </div>
     </div>
@@ -903,6 +1274,7 @@ function ProjectModal({ onClose, onCreate }) {
 // プロジェクト一覧ページ
 // ============================================================
 function ProjectsPage({ entries, onChange, onError }) {
+  const { t } = useT();
   const [allProjects, setAllProjects] = useState([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
@@ -969,10 +1341,10 @@ function ProjectsPage({ entries, onChange, onError }) {
     <div className="mt-6 space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold">プロジェクト一覧</h2>
+          <h2 className="text-lg font-semibold">{t('projects.title')}</h2>
           <span className="text-sm text-slate-500">
-            {allProjects.filter(p => !p.archived).length} アクティブ
-            {archivedCount > 0 && <span className="ml-2">/ {archivedCount} アーカイブ済み</span>}
+            {t('projects.active_count', { n: allProjects.filter(p => !p.archived).length })}
+            {archivedCount > 0 && <span className="ml-2">{t('projects.archived_count', { n: archivedCount })}</span>}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -980,26 +1352,26 @@ function ProjectsPage({ entries, onChange, onError }) {
             <input type="checkbox" checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
               className="rounded" />
-            アーカイブ済みを表示
+            {t('projects.show_archived')}
           </label>
           <button onClick={() => setShowCreate(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-rose-600 hover:bg-rose-700 text-white rounded-lg">
-            <IcPlus size={16} />新規プロジェクト
+            <IcPlus size={16} />{t('projects.new')}
           </button>
         </div>
       </div>
 
       {loading ? (
-        <p className="text-sm text-slate-400 py-8 text-center">読み込み中...</p>
+        <p className="text-sm text-slate-400 py-8 text-center">{t('common.loading')}</p>
       ) : visible.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 py-16 text-center">
           <div className="inline-block mb-3 opacity-30"><IcFolder size={48} /></div>
           <p className="text-slate-400 mb-4">
-            {includeArchived ? 'プロジェクトがありません' : 'アクティブなプロジェクトがありません'}
+            {includeArchived ? t('projects.empty_all') : t('projects.empty')}
           </p>
           <button onClick={() => setShowCreate(true)}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-rose-600 hover:bg-rose-700 text-white rounded-lg">
-            <IcPlus size={16} />最初のプロジェクトを作る
+            <IcPlus size={16} />{t('projects.create_first')}
           </button>
         </div>
       ) : (
@@ -1013,28 +1385,28 @@ function ProjectsPage({ entries, onChange, onError }) {
                   <div className="flex items-center gap-2">
                     <span className="font-medium truncate">{p.name}</span>
                     {p.archived && (
-                      <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">アーカイブ済み</span>
+                      <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">{t('project.archived')}</span>
                     )}
                   </div>
                   {p.client && <div className="text-xs text-slate-500 truncate">{p.client}</div>}
                 </div>
                 <div className="text-right hidden sm:block">
                   <div className="font-mono text-sm tabular-nums">{fmtDuration(s.total)}</div>
-                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {s.count}件</div>
+                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {t('projects.entries_count', { n: s.count })}</div>
                 </div>
                 <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
                   <button onClick={() => setEditTarget(p)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700" title="編集">
+                    className="p-1.5 text-slate-400 hover:text-slate-700" title={t('common.edit')}>
                     <IcEdit size={16} />
                   </button>
                   {p.archived ? (
                     <button onClick={() => handleArchiveToggle(p)}
-                      className="p-1.5 text-slate-400 hover:text-emerald-600" title="復元">
+                      className="p-1.5 text-slate-400 hover:text-emerald-600" title={t('projects.restore')}>
                       <IcRestore size={16} />
                     </button>
                   ) : (
                     <button onClick={() => handleArchiveToggle(p)}
-                      className="p-1.5 text-slate-400 hover:text-amber-600" title="アーカイブ">
+                      className="p-1.5 text-slate-400 hover:text-amber-600" title={t('projects.archive')}>
                       <IcArchive size={16} />
                     </button>
                   )}
@@ -1068,6 +1440,7 @@ function ProjectsPage({ entries, onChange, onError }) {
 // プロジェクト編集モーダル
 // ============================================================
 function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
+  const { t } = useT();
   const [name, setName] = useState(project.name);
   const [color, setColor] = useState(project.color);
   const [client, setClient] = useState(project.client || '');
@@ -1080,22 +1453,22 @@ function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold">プロジェクトを編集</h2>
+          <h2 className="text-lg font-bold">{t('project.edit_title')}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
         </div>
         <div className="space-y-3">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">名前</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.name')}</label>
             <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">クライアント (任意)</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.client')} {t('common.optional')}</label>
             <input type="text" value={client} onChange={(e)=>setClient(e.target.value)}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">カラー</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.color')}</label>
             <div className="flex gap-2 flex-wrap">
               {PROJECT_COLORS.map(c => (
                 <button key={c} onClick={()=>setColor(c)}
@@ -1103,10 +1476,9 @@ function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
                   style={{ backgroundColor: c }} />
               ))}
               {!PROJECT_COLORS.includes(color) && (
-                // 既存色がパレット外の場合、その色を先頭に保持する
                 <button onClick={()=>{}} disabled
                   className="w-8 h-8 rounded-full ring-2 ring-offset-2 ring-slate-900"
-                  style={{ backgroundColor: color }} title="現在の色(パレット外)" />
+                  style={{ backgroundColor: color }} title={t('project.unknown_color')} />
               )}
             </div>
           </div>
@@ -1119,10 +1491,10 @@ function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
                 ? 'text-emerald-700 hover:bg-emerald-50'
                 : 'text-amber-700 hover:bg-amber-50'
             }`}>
-            {project.archived ? <><IcRestore size={16} />復元する</> : <><IcArchive size={16} />アーカイブ</>}
+            {project.archived ? <><IcRestore size={16} />{t('projects.restore_action')}</> : <><IcArchive size={16} />{t('projects.archive')}</>}
           </button>
           <div className="flex gap-2">
-            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
             <button
               onClick={() => name.trim() && onSave({
                 name: name.trim(),
@@ -1131,7 +1503,7 @@ function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
               })}
               disabled={!name.trim() || !isChanged}
               className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
-              保存
+              {t('common.save')}
             </button>
           </div>
         </div>
@@ -1144,6 +1516,7 @@ function ProjectEditModal({ project, onClose, onSave, onArchiveToggle }) {
 // タグ一覧ページ
 // ============================================================
 function TagsPage({ entries, onChange, onError }) {
+  const { t } = useT();
   const [allTags, setAllTags] = useState([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
@@ -1177,10 +1550,10 @@ function TagsPage({ entries, onChange, onError }) {
   }, [entries]);
 
   const visible = useMemo(() => {
-    return includeArchived ? allTags : allTags.filter(t => !t.archived);
+    return includeArchived ? allTags : allTags.filter(tg => !tg.archived);
   }, [allTags, includeArchived]);
 
-  const archivedCount = allTags.filter(t => t.archived).length;
+  const archivedCount = allTags.filter(tg => tg.archived).length;
 
   const handleCreate = async () => {
     const name = newName.trim();
@@ -1214,17 +1587,17 @@ function TagsPage({ entries, onChange, onError }) {
     <div className="mt-6 space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold">タグ一覧</h2>
+          <h2 className="text-lg font-semibold">{t('tags.title')}</h2>
           <span className="text-sm text-slate-500">
-            {allTags.filter(t => !t.archived).length} アクティブ
-            {archivedCount > 0 && <span className="ml-2">/ {archivedCount} アーカイブ済み</span>}
+            {t('tags.active_count', { n: allTags.filter(tg => !tg.archived).length })}
+            {archivedCount > 0 && <span className="ml-2">{t('tags.archived_count', { n: archivedCount })}</span>}
           </span>
         </div>
         <label className="inline-flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
           <input type="checkbox" checked={includeArchived}
             onChange={(e) => setIncludeArchived(e.target.checked)}
             className="rounded" />
-          アーカイブ済みを表示
+          {t('projects.show_archived')}
         </label>
       </div>
 
@@ -1235,54 +1608,54 @@ function TagsPage({ entries, onChange, onError }) {
           <input type="text" value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); }}
-            placeholder="新しいタグ名を入力してEnter..."
+            placeholder={t('tags.new_placeholder')}
             className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none" />
           <button onClick={handleCreate} disabled={!newName.trim()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
-            <IcPlus size={16} />追加
+            <IcPlus size={16} />{t('common.add')}
           </button>
         </div>
       </div>
 
       {loading ? (
-        <p className="text-sm text-slate-400 py-8 text-center">読み込み中...</p>
+        <p className="text-sm text-slate-400 py-8 text-center">{t('common.loading')}</p>
       ) : visible.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 py-16 text-center">
           <div className="inline-block mb-3 opacity-30"><IcTag size={48} /></div>
           <p className="text-slate-400">
-            {includeArchived ? 'タグがありません' : 'アクティブなタグがありません'}
+            {includeArchived ? t('tags.empty_all') : t('tags.empty')}
           </p>
         </div>
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
-          {visible.map(t => {
-            const s = stats.get(t.name) || { total: 0, count: 0 };
+          {visible.map(tag => {
+            const s = stats.get(tag.name) || { total: 0, count: 0 };
             return (
-              <div key={t.id} className={`flex items-center gap-3 px-4 py-3 hover:bg-slate-50 group ${t.archived ? 'opacity-60' : ''}`}>
+              <div key={tag.id} className={`flex items-center gap-3 px-4 py-3 hover:bg-slate-50 group ${tag.archived ? 'opacity-60' : ''}`}>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
-                  #{t.name}
+                  #{tag.name}
                 </span>
-                {t.archived && (
-                  <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">アーカイブ済み</span>
+                {tag.archived && (
+                  <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded">{t('project.archived')}</span>
                 )}
                 <div className="flex-1" />
                 <div className="text-right hidden sm:block">
                   <div className="font-mono text-sm tabular-nums">{fmtDuration(s.total)}</div>
-                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {s.count}件</div>
+                  <div className="text-xs text-slate-400 tabular-nums">{fmtDecimal(s.total)} · {t('projects.entries_count', { n: s.count })}</div>
                 </div>
                 <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition">
-                  <button onClick={() => setEditTarget(t)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700" title="編集">
+                  <button onClick={() => setEditTarget(tag)}
+                    className="p-1.5 text-slate-400 hover:text-slate-700" title={t('common.edit')}>
                     <IcEdit size={16} />
                   </button>
-                  {t.archived ? (
-                    <button onClick={() => handleArchiveToggle(t)}
-                      className="p-1.5 text-slate-400 hover:text-emerald-600" title="復元">
+                  {tag.archived ? (
+                    <button onClick={() => handleArchiveToggle(tag)}
+                      className="p-1.5 text-slate-400 hover:text-emerald-600" title={t('projects.restore')}>
                       <IcRestore size={16} />
                     </button>
                   ) : (
-                    <button onClick={() => handleArchiveToggle(t)}
-                      className="p-1.5 text-slate-400 hover:text-amber-600" title="アーカイブ">
+                    <button onClick={() => handleArchiveToggle(tag)}
+                      className="p-1.5 text-slate-400 hover:text-amber-600" title={t('projects.archive')}>
                       <IcArchive size={16} />
                     </button>
                   )}
@@ -1309,6 +1682,7 @@ function TagsPage({ entries, onChange, onError }) {
 // タグ編集モーダル
 // ============================================================
 function TagEditModal({ tag, onClose, onSave, onArchiveToggle }) {
+  const { t } = useT();
   const [name, setName] = useState(tag.name);
   const isChanged = name.trim() !== tag.name;
 
@@ -1316,16 +1690,16 @@ function TagEditModal({ tag, onClose, onSave, onArchiveToggle }) {
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold">タグを編集</h2>
+          <h2 className="text-lg font-bold">{t('tags.edit_title')}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
         </div>
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">タグ名</label>
+          <label className="block text-sm font-medium text-slate-700 mb-1">{t('project.name')}</label>
           <input type="text" value={name} onChange={(e)=>setName(e.target.value)} autoFocus
             onKeyDown={(e) => { if (e.key === 'Enter' && name.trim() && isChanged) onSave({ name: name.trim() }); }}
             className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           <p className="text-xs text-slate-500 mt-2">
-            名前を変更すると、このタグが付いた過去のエントリーすべてに反映されます。
+            {t('tags.edit_help')}
           </p>
         </div>
 
@@ -1336,14 +1710,14 @@ function TagEditModal({ tag, onClose, onSave, onArchiveToggle }) {
                 ? 'text-emerald-700 hover:bg-emerald-50'
                 : 'text-amber-700 hover:bg-amber-50'
             }`}>
-            {tag.archived ? <><IcRestore size={16} />復元する</> : <><IcArchive size={16} />アーカイブ</>}
+            {tag.archived ? <><IcRestore size={16} />{t('projects.restore_action')}</> : <><IcArchive size={16} />{t('projects.archive')}</>}
           </button>
           <div className="flex gap-2">
-            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
+            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
             <button onClick={() => name.trim() && onSave({ name: name.trim() })}
               disabled={!name.trim() || !isChanged}
               className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg">
-              保存
+              {t('common.save')}
             </button>
           </div>
         </div>
@@ -1353,13 +1727,14 @@ function TagEditModal({ tag, onClose, onSave, onArchiveToggle }) {
 }
 
 function ConfirmModal({ message, onCancel, onConfirm }) {
+  const { t } = useT();
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl">
         <p className="text-slate-900 mb-5">{message}</p>
         <div className="flex justify-end gap-2">
-          <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
-          <button onClick={onConfirm} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">削除</button>
+          <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
+          <button onClick={onConfirm} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">{t('common.delete')}</button>
         </div>
       </div>
     </div>
@@ -1370,6 +1745,7 @@ function ConfirmModal({ message, onCancel, onConfirm }) {
 // 日付・時刻の入力欄（共通サブコンポーネント）
 // ============================================================
 function DateTimeFields({ date, start, end, setDate, setStart, setEnd, errors = {} }) {
+  const { t } = useT();
   // リアルタイムで計算された継続時間
   const durationText = useMemo(() => {
     const s = combineDateTime(date, start);
@@ -1384,21 +1760,21 @@ function DateTimeFields({ date, start, end, setDate, setStart, setEnd, errors = 
   return (
     <div className="grid grid-cols-12 gap-3">
       <div className="col-span-12 md:col-span-5">
-        <label className="block text-xs font-medium text-slate-600 mb-1">日付</label>
+        <label className="block text-xs font-medium text-slate-600 mb-1">{t('datetime.date')}</label>
         <input type="text" value={date} onChange={(e) => setDate(e.target.value)}
-          placeholder="例: 2026-04-24 または 4/24"
+          placeholder={t('datetime.date_placeholder')}
           className={`w-full px-3 py-2 border rounded-lg text-sm focus:outline-none ${errors.date ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
         {errors.date && <p className="text-xs text-rose-600 mt-1">{errors.date}</p>}
       </div>
       <div className="col-span-6 md:col-span-3">
-        <label className="block text-xs font-medium text-slate-600 mb-1">開始</label>
+        <label className="block text-xs font-medium text-slate-600 mb-1">{t('datetime.start')}</label>
         <input type="text" value={start} onChange={(e) => setStart(e.target.value)}
           placeholder="9:00"
           className={`w-full px-3 py-2 border rounded-lg text-sm tabular-nums focus:outline-none ${errors.start ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
         {errors.start && <p className="text-xs text-rose-600 mt-1">{errors.start}</p>}
       </div>
       <div className="col-span-6 md:col-span-3">
-        <label className="block text-xs font-medium text-slate-600 mb-1">終了</label>
+        <label className="block text-xs font-medium text-slate-600 mb-1">{t('datetime.end')}</label>
         <input type="text" value={end} onChange={(e) => setEnd(e.target.value)}
           placeholder="10:30"
           className={`w-full px-3 py-2 border rounded-lg text-sm tabular-nums focus:outline-none ${errors.end ? 'border-rose-400' : 'border-slate-200 focus:border-rose-400'}`} />
@@ -1406,7 +1782,7 @@ function DateTimeFields({ date, start, end, setDate, setStart, setEnd, errors = 
       </div>
       <div className="col-span-12 md:col-span-1 md:flex md:items-end">
         <div className="text-xs text-slate-500 mb-2 md:mb-0">
-          <div className="md:text-right">継続</div>
+          <div className="md:text-right">{t('datetime.duration')}</div>
           <div className="font-mono tabular-nums text-sm text-slate-900 md:text-right">
             {durationText || '--:--:--'}
           </div>
@@ -1420,6 +1796,7 @@ function DateTimeFields({ date, start, end, setDate, setStart, setEnd, errors = 
 // 手動エントリー追加フォーム（タイマーバーの下に出る）
 // ============================================================
 function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
+  const { t } = useT();
   const today = new Date();
   const [desc, setDesc] = useState('');
   const [date, setDate] = useState(toDateInput(today));
@@ -1432,16 +1809,16 @@ function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
   const [errors, setErrors] = useState({});
 
   const addTag = () => {
-    const t = tagInput.trim();
-    if (t && !tags.includes(t)) setTags([...tags, t]);
+    const tg = tagInput.trim();
+    if (tg && !tags.includes(tg)) setTags([...tags, tg]);
     setTagInput('');
   };
 
   const submit = () => {
     const errs = {};
-    if (!parseDateInput(date)) errs.date = '日付の形式が正しくありません';
-    if (!parseTimeInput(start)) errs.start = '時刻の形式が正しくありません';
-    if (!parseTimeInput(end))   errs.end   = '時刻の形式が正しくありません';
+    if (!parseDateInput(date)) errs.date = t('datetime.error.date');
+    if (!parseTimeInput(start)) errs.start = t('datetime.error.time');
+    if (!parseTimeInput(end))   errs.end   = t('datetime.error.time');
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
     let startIso = combineDateTime(date, start);
@@ -1465,13 +1842,13 @@ function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 mt-3 p-4">
       <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold text-slate-900">時間を指定して追加</h3>
+        <h3 className="font-semibold text-slate-900">{t('manual.title')}</h3>
         <button onClick={onCancel} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
       </div>
 
       <div className="space-y-3">
         <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)}
-          placeholder="何をしましたか？"
+          placeholder={t('manual.description')}
           className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
 
         <DateTimeFields
@@ -1490,13 +1867,13 @@ function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
           />
           <div className="flex items-center gap-2 flex-wrap flex-1">
             <IcTag size={16} className="text-slate-400" />
-            {tags.map(t => (
-              <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
-                {t}
-                <button onClick={() => setTags(tags.filter(x => x !== t))} className="hover:text-rose-600"><IcX size={12} /></button>
+            {tags.map(tg => (
+              <span key={tg} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+                {tg}
+                <button onClick={() => setTags(tags.filter(x => x !== tg))} className="hover:text-rose-600"><IcX size={12} /></button>
               </span>
             ))}
-            <input type="text" placeholder="タグ追加..."
+            <input type="text" placeholder={t('timer.tag_placeholder')}
               value={tagInput} onChange={(e) => setTagInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }}
               onBlur={addTag}
@@ -1506,8 +1883,8 @@ function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
       </div>
 
       <div className="flex justify-end gap-2 mt-4">
-        <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
-        <button onClick={submit} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">追加</button>
+        <button onClick={onCancel} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
+        <button onClick={submit} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">{t('manual.add')}</button>
       </div>
     </div>
   );
@@ -1517,6 +1894,7 @@ function ManualEntryForm({ projects, onNewProject, onCreate, onCancel }) {
 // エントリー詳細編集モーダル（時刻・日付・プロジェクト・タグを一括編集）
 // ============================================================
 function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
+  const { t } = useT();
   const startD = new Date(entry.start_at);
   const endD   = entry.end_at ? new Date(entry.end_at) : null;
 
@@ -1531,16 +1909,16 @@ function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
   const [errors, setErrors] = useState({});
 
   const addTag = () => {
-    const t = tagInput.trim();
-    if (t && !tags.includes(t)) setTags([...tags, t]);
+    const tg = tagInput.trim();
+    if (tg && !tags.includes(tg)) setTags([...tags, tg]);
     setTagInput('');
   };
 
   const handleSave = () => {
     const errs = {};
-    if (!parseDateInput(date)) errs.date = '日付の形式が正しくありません';
-    if (!parseTimeInput(start)) errs.start = '時刻の形式が正しくありません';
-    if (end && !parseTimeInput(end)) errs.end = '時刻の形式が正しくありません';
+    if (!parseDateInput(date)) errs.date = t('datetime.error.date');
+    if (!parseTimeInput(start)) errs.start = t('datetime.error.time');
+    if (end && !parseTimeInput(end)) errs.end = t('datetime.error.time');
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
     let startIso = combineDateTime(date, start);
@@ -1565,13 +1943,13 @@ function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl max-w-2xl w-full p-6 shadow-xl max-h-[90vh] overflow-auto">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold">エントリーを編集</h2>
+          <h2 className="text-lg font-bold">{t('entry_edit.title')}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><IcX size={18} /></button>
         </div>
 
         <div className="space-y-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">説明</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">{t('entry_edit.description')}</label>
             <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
@@ -1592,13 +1970,13 @@ function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
             />
             <div className="flex items-center gap-2 flex-wrap flex-1">
               <IcTag size={16} className="text-slate-400" />
-              {tags.map(t => (
-                <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
-                  {t}
-                  <button onClick={() => setTags(tags.filter(x => x !== t))} className="hover:text-rose-600"><IcX size={12} /></button>
+              {tags.map(tg => (
+                <span key={tg} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs">
+                  {tg}
+                  <button onClick={() => setTags(tags.filter(x => x !== tg))} className="hover:text-rose-600"><IcX size={12} /></button>
                 </span>
               ))}
-              <input type="text" placeholder="タグ追加..."
+              <input type="text" placeholder={t('timer.tag_placeholder')}
                 value={tagInput} onChange={(e) => setTagInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }}
                 onBlur={addTag}
@@ -1608,14 +1986,14 @@ function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
 
           {!entry.end_at && (
             <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-              このエントリーは計測中です。終了時刻を入れて保存すると計測完了になります。
+              {t('entry_edit.running_warning')}
             </div>
           )}
         </div>
 
         <div className="flex justify-end gap-2 mt-6">
-          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">キャンセル</button>
-          <button onClick={handleSave} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">保存</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">{t('common.cancel')}</button>
+          <button onClick={handleSave} className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg">{t('common.save')}</button>
         </div>
       </div>
     </div>
@@ -1628,6 +2006,7 @@ function EntryEditModal({ entry, projects, onNewProject, onClose, onSave }) {
 
 // プリセット名 → [from, to) の範囲(Dateオブジェクト)を返す
 // toは排他的（期間の翌日0時）
+// label文字列は呼び出し側でi18nに渡す（ここでは返さない）
 const resolvePreset = (preset) => {
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -1636,67 +2015,59 @@ const resolvePreset = (preset) => {
   // 週の開始を月曜日に揃える
   const weekStart = (base) => {
     const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-    const dow = d.getDay(); // 0=日, 1=月...
-    const diff = (dow === 0 ? -6 : 1 - dow); // 月曜までのオフセット
+    const dow = d.getDay();
+    const diff = (dow === 0 ? -6 : 1 - dow);
     d.setDate(d.getDate() + diff);
     return d;
   };
 
   switch (preset) {
     case 'today': {
-      return { from: todayStart, to: tomorrow, label: '今日' };
+      return { from: todayStart, to: tomorrow };
     }
     case 'yesterday': {
       const y = new Date(todayStart); y.setDate(y.getDate() - 1);
-      return { from: y, to: todayStart, label: '昨日' };
+      return { from: y, to: todayStart };
     }
     case 'this-week': {
       const ws = weekStart(todayStart);
       const we = new Date(ws); we.setDate(we.getDate() + 7);
-      return { from: ws, to: we, label: '今週' };
+      return { from: ws, to: we };
     }
     case 'last-week': {
       const ws = weekStart(todayStart);
       const lws = new Date(ws); lws.setDate(lws.getDate() - 7);
-      return { from: lws, to: ws, label: '先週' };
+      return { from: lws, to: ws };
     }
     case 'this-month': {
       const ms = new Date(now.getFullYear(), now.getMonth(), 1);
       const me = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-      return { from: ms, to: me, label: '今月' };
+      return { from: ms, to: me };
     }
     case 'last-month': {
       const ms = new Date(now.getFullYear(), now.getMonth() - 1, 1);
       const me = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { from: ms, to: me, label: '先月' };
+      return { from: ms, to: me };
     }
     case 'last-7': {
       const f = new Date(todayStart); f.setDate(f.getDate() - 6);
-      return { from: f, to: tomorrow, label: '過去7日' };
+      return { from: f, to: tomorrow };
     }
     case 'last-30': {
       const f = new Date(todayStart); f.setDate(f.getDate() - 29);
-      return { from: f, to: tomorrow, label: '過去30日' };
+      return { from: f, to: tomorrow };
     }
     case 'all':
     default:
-      return { from: null, to: null, label: 'すべて' };
+      return { from: null, to: null };
   }
 };
 
-const PRESETS = [
-  ['today', '今日'],
-  ['yesterday', '昨日'],
-  ['this-week', '今週'],
-  ['last-week', '先週'],
-  ['this-month', '今月'],
-  ['last-month', '先月'],
-  ['last-7', '過去7日'],
-  ['last-30', '過去30日'],
-  ['all', 'すべて'],
-];
+// プリセットコード一覧（ラベルはi18nから取る: reports.preset.${code}）
+const PRESET_CODES = ['today','yesterday','this-week','last-week','this-month','last-month','last-7','last-30','all'];
 
 function Reports({ entries, projects }) {
+  const { t } = useT();
   // rangeは { type:'preset', value:'last-7' } または { type:'custom', from:Date, to:Date }
   const [range, setRange] = useState({ type: 'preset', value: 'last-7' });
   const [customFromText, setCustomFromText] = useState('');
@@ -1705,7 +2076,10 @@ function Reports({ entries, projects }) {
 
   // 現在の期間を [from, to) のDateペアに解決
   const { from, to, label } = useMemo(() => {
-    if (range.type === 'preset') return resolvePreset(range.value);
+    if (range.type === 'preset') {
+      const r = resolvePreset(range.value);
+      return { from: r.from, to: r.to, label: t(`reports.preset.${range.value}`) };
+    }
     // custom
     const toExclusive = new Date(range.to);
     toExclusive.setDate(toExclusive.getDate() + 1); // 終了日を含むため翌日0時を排他的上限に
@@ -1714,15 +2088,15 @@ function Reports({ entries, projects }) {
       to: toExclusive,
       label: `${toDateInput(range.from)} 〜 ${toDateInput(range.to)}`,
     };
-  }, [range]);
+  }, [range, t]);
 
   const applyCustom = () => {
     const f = parseDateInput(customFromText);
-    const t = parseDateInput(customToText);
-    if (!f || !t) { setCustomError('日付の形式が正しくありません'); return; }
-    if (f > t) { setCustomError('開始日が終了日より後になっています'); return; }
+    const toDate = parseDateInput(customToText);
+    if (!f || !toDate) { setCustomError(t('reports.custom.invalid_date')); return; }
+    if (f > toDate) { setCustomError(t('reports.custom.invalid_range')); return; }
     setCustomError(null);
-    setRange({ type: 'custom', from: f, to: t });
+    setRange({ type: 'custom', from: f, to: toDate });
   };
 
   const filtered = useMemo(() => {
@@ -1758,14 +2132,14 @@ function Reports({ entries, projects }) {
       const key = e.project_id ?? 'none';
       const project = e.project_id != null ? projects.find(p => p.id === e.project_id) : null;
       if (!map.has(key)) map.set(key, {
-        name: project?.name ?? '(未割当)',
+        name: project?.name ?? t('common.unassigned'),
         color: project?.color ?? '#9e9e9e',
         total: 0,
         entriesByDesc: new Map(),
       });
       const slot = map.get(key);
       slot.total += e.duration_sec;
-      const desc = (e.description || '').trim() || '(名前なし)';
+      const desc = (e.description || '').trim() || t('common.unnamed');
       if (!slot.entriesByDesc.has(desc)) {
         slot.entriesByDesc.set(desc, { desc, total: 0, count: 0 });
       }
@@ -1779,7 +2153,7 @@ function Reports({ entries, projects }) {
         descendants: [...p.entriesByDesc.values()].sort((a, b) => b.total - a.total),
       }))
       .sort((a, b) => b.total - a.total);
-  }, [filtered, projects]);
+  }, [filtered, projects, t]);
 
   // 何をしたか別ツリー:
   //   プロジェクトありのエントリーはプロジェクト配下に「説明」としてぶら下げ、
@@ -1789,7 +2163,7 @@ function Reports({ entries, projects }) {
     const unassignedMap = new Map();
 
     for (const e of filtered) {
-      const desc = (e.description || '').trim() || '(名前なし)';
+      const desc = (e.description || '').trim() || t('common.unnamed');
 
       if (e.project_id == null) {
         // プロジェクト未割当は説明でまとめて根本レベル
@@ -1805,7 +2179,7 @@ function Reports({ entries, projects }) {
         if (!projectMap.has(pid)) {
           projectMap.set(pid, {
             type: 'project',
-            name: project?.name ?? '(不明)',
+            name: project?.name ?? t('common.unassigned'),
             color: project?.color ?? '#9e9e9e',
             total: 0,
             descendants: new Map(),
@@ -1833,7 +2207,7 @@ function Reports({ entries, projects }) {
 
     // 全ノード（プロジェクト + 未割当説明）を時間降順にソート
     return [...projectNodes, ...descNodes].sort((a, b) => b.total - a.total);
-  }, [filtered, projects]);
+  }, [filtered, projects, t]);
 
   const byDay = useMemo(() => {
     // 表示する日数を決定
@@ -1913,14 +2287,14 @@ function Reports({ entries, projects }) {
       <div className="bg-white rounded-xl border border-slate-200 p-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex flex-wrap gap-1">
-            {PRESETS.map(([k, label]) => {
+            {PRESET_CODES.map((k) => {
               const active = range.type === 'preset' && range.value === k;
               return (
                 <button key={k} onClick={() => setRange({ type: 'preset', value: k })}
                   className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
                     active ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}>
-                  {label}
+                  {t(`reports.preset.${k}`)}
                 </button>
               );
             })}
@@ -1939,12 +2313,12 @@ function Reports({ entries, projects }) {
               className={`px-3 py-1.5 text-sm font-medium rounded-md transition ${
                 isCustom ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}>
-              カスタム期間
+              {t('reports.preset.custom')}
             </button>
           </div>
           <button onClick={handleExport}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-white border border-slate-200 hover:bg-slate-50 rounded-lg">
-            <IcDownload size={16} />CSVエクスポート
+            <IcDownload size={16} />{t('reports.export_csv')}
           </button>
         </div>
 
@@ -1952,52 +2326,52 @@ function Reports({ entries, projects }) {
           <div className="mt-3 pt-3 border-t border-slate-100">
             <div className="flex items-end gap-2 flex-wrap">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">開始日</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">{t('reports.custom.from')}</label>
                 <input type="text" value={customFromText}
                   onChange={(e) => setCustomFromText(e.target.value)}
-                  placeholder="例: 2026-04-01"
+                  placeholder={t('reports.custom.from_placeholder')}
                   className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none w-40" />
               </div>
               <div className="text-slate-400 mb-2">〜</div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">終了日</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">{t('reports.custom.to')}</label>
                 <input type="text" value={customToText}
                   onChange={(e) => setCustomToText(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') applyCustom(); }}
-                  placeholder="例: 2026-04-24"
+                  placeholder={t('reports.custom.to_placeholder')}
                   className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-rose-400 focus:outline-none w-40" />
               </div>
               <button onClick={applyCustom}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-700 text-white rounded-lg text-sm">適用</button>
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-700 text-white rounded-lg text-sm">{t('reports.custom.apply')}</button>
               {customError && <p className="text-xs text-rose-600 ml-2 mb-2">{customError}</p>}
             </div>
           </div>
         )}
 
         <div className="mt-3 text-xs text-slate-500">
-          期間: <span className="font-medium text-slate-700">{label}</span>
+          {t('reports.range_label')} <span className="font-medium text-slate-700">{label}</span>
           {from && to && (
-            <span className="ml-2">({periodDays}日間)</span>
+            <span className="ml-2">{t('reports.days_count', { n: periodDays })}</span>
           )}
         </div>
       </div>
 
       {/* サマリー */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <StatCard label="合計時間" value={fmtDuration(totalSec)}
-          subtext={`${fmtDecimal(totalSec)} (${Math.round(totalSec/3600*10)/10} 時間)`} />
-        <StatCard label="エントリー数" value={filtered.length.toString()} subtext="件" />
-        <StatCard label="1日平均" value={fmtDurationShort(totalSec / periodDays)}
-          subtext={`${fmtDecimal(totalSec / periodDays)} · ${periodDays}日平均`} />
+        <StatCard label={t('reports.total_time')} value={fmtDuration(totalSec)}
+          subtext={t('reports.total_hours', { value: fmtDecimal(totalSec), h: (Math.round(totalSec/3600*10)/10) })} />
+        <StatCard label={t('reports.entry_count')} value={filtered.length.toString()} subtext={t('reports.entry_count_unit')} />
+        <StatCard label={t('reports.daily_avg')} value={fmtDurationShort(totalSec / periodDays)}
+          subtext={t('reports.daily_avg_subtext', { value: fmtDecimal(totalSec / periodDays), n: periodDays })} />
       </div>
 
       {/* 日別グラフ */}
       <div className="bg-white rounded-xl border border-slate-200 p-5">
         <h3 className="font-semibold mb-4">
-          {byDay.weeklyMode ? '週別の稼働時間' : '日別の稼働時間'}
+          {byDay.weeklyMode ? t('reports.weekly_chart') : t('reports.daily_chart')}
         </h3>
         {byDay.data.length === 0 || totalSec === 0 ? (
-          <p className="text-sm text-slate-400 py-12 text-center">この期間のデータがありません</p>
+          <p className="text-sm text-slate-400 py-12 text-center">{t('reports.empty_period')}</p>
         ) : (
           <BarChart data={byDay.data} />
         )}
@@ -2006,8 +2380,8 @@ function Reports({ entries, projects }) {
       {/* プロジェクト別 + 配分 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <h3 className="font-semibold mb-4">プロジェクト別</h3>
-          {byProject.length === 0 ? <p className="text-sm text-slate-400 py-8 text-center">データがありません</p> : (
+          <h3 className="font-semibold mb-4">{t('reports.by_project')}</h3>
+          {byProject.length === 0 ? <p className="text-sm text-slate-400 py-8 text-center">{t('reports.no_data')}</p> : (
             <div className="space-y-3">
               {byProject.map(p => (
                 <ProjectTreeRow key={p.name} project={p} totalSec={totalSec} />
@@ -2017,9 +2391,9 @@ function Reports({ entries, projects }) {
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <h3 className="font-semibold mb-4">配分</h3>
+          <h3 className="font-semibold mb-4">{t('reports.distribution')}</h3>
           {byProject.length === 0
-            ? <p className="text-sm text-slate-400 py-8 text-center">データがありません</p>
+            ? <p className="text-sm text-slate-400 py-8 text-center">{t('reports.no_data')}</p>
             : <PieChart data={byProject} />
           }
         </div>
@@ -2028,13 +2402,16 @@ function Reports({ entries, projects }) {
       {/* 何をしたか別（ツリー構造） */}
       <div className="bg-white rounded-xl border border-slate-200 p-5">
         <h3 className="font-semibold mb-4">
-          何をしたか別
+          {t('reports.by_description')}
           <span className="text-xs font-normal text-slate-500 ml-2">
-            プロジェクト {byTree.filter(n => n.type === 'project').length} + 未割当 {byTree.filter(n => n.type === 'desc').length}
+            {t('reports.tree_summary', {
+              p: byTree.filter(n => n.type === 'project').length,
+              d: byTree.filter(n => n.type === 'desc').length,
+            })}
           </span>
         </h3>
         {byTree.length === 0 ? (
-          <p className="text-sm text-slate-400 py-8 text-center">データがありません</p>
+          <p className="text-sm text-slate-400 py-8 text-center">{t('reports.no_data')}</p>
         ) : (
           <div className="space-y-3">
             {byTree.map((node, i) => (
@@ -2053,6 +2430,7 @@ function Reports({ entries, projects }) {
 
 // プロジェクト別の展開可能な行（説明別の内訳を子として表示）
 function ProjectTreeRow({ project, totalSec, defaultExpanded = false }) {
+  const { t } = useT();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const pct = totalSec > 0 ? (project.total / totalSec * 100) : 0;
   const hasChildren = project.descendants && project.descendants.length > 0;
@@ -2097,7 +2475,7 @@ function ProjectTreeRow({ project, totalSec, defaultExpanded = false }) {
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span className="truncate text-slate-700">{d.desc}</span>
-                    <span className="text-slate-400 flex-shrink-0">×{d.count}</span>
+                    <span className="text-slate-400 flex-shrink-0">{t('reports.count_x', { n: d.count })}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0 ml-2">
                     <span className="text-slate-400 tabular-nums">{childPct.toFixed(0)}%</span>
@@ -2122,6 +2500,7 @@ function ProjectTreeRow({ project, totalSec, defaultExpanded = false }) {
 
 // 未割当の説明行（ツリーの根本レベルに並ぶ単独ノード）
 function DescRow({ desc, totalSec }) {
+  const { t } = useT();
   const pct = totalSec > 0 ? (desc.total / totalSec * 100) : 0;
   return (
     <div>
@@ -2130,8 +2509,8 @@ function DescRow({ desc, totalSec }) {
           <span className="w-3.5" />
           <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-slate-300" />
           <span className="font-medium truncate">{desc.name}</span>
-          <span className="text-xs text-slate-400 flex-shrink-0">×{desc.count}</span>
-          <span className="text-xs text-slate-300 flex-shrink-0 italic">未割当</span>
+          <span className="text-xs text-slate-400 flex-shrink-0">{t('reports.count_x', { n: desc.count })}</span>
+          <span className="text-xs text-slate-300 flex-shrink-0 italic">{t('reports.archived_label')}</span>
         </div>
         <div className="flex items-center gap-3 flex-shrink-0 ml-2">
           <span className="font-mono text-xs text-slate-500 tabular-nums">{fmtDecimal(desc.total)}</span>
@@ -2163,6 +2542,16 @@ function StatCard({ label, value, subtext }) {
 function AuthGate() {
   const [state, setState] = useState('loading'); // loading/unconfigured/anonymous/authenticated/error
   const [errorMsg, setErrorMsg] = useState(null);
+  const [locale, setLocaleState] = useState(loadStoredLocale);
+
+  const setLocale = (code) => {
+    setLocaleState(code);
+    try { localStorage.setItem(LOCALE_STORAGE_KEY, code); } catch {}
+  };
+
+  const localeMeta = LOCALES.find(l => l.code === locale) || LOCALES[0];
+  const t = (key, params) => translate(locale, key, params);
+  const ctxValue = { locale, setLocale, t, dateLocale: localeMeta.dateLocale };
 
   const checkState = async () => {
     try {
@@ -2177,45 +2566,42 @@ function AuthGate() {
 
   useEffect(() => { checkState(); }, []);
 
+  let body;
   if (state === 'loading') {
-    return (
+    body = (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-400">
-        <div className="text-sm">読み込み中...</div>
+        <div className="text-sm">{t('common.loading')}</div>
       </div>
     );
-  }
-
-  if (state === 'error') {
-    return (
+  } else if (state === 'error') {
+    body = (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
         <div className="max-w-md w-full bg-white border border-rose-200 rounded-xl p-6 text-center">
-          <h2 className="text-lg font-semibold text-rose-700 mb-2">APIに接続できません</h2>
+          <h2 className="text-lg font-semibold text-rose-700 mb-2">{t('auth.api_error')}</h2>
           <p className="text-sm text-slate-600 mb-4">{errorMsg}</p>
           <button onClick={checkState}
             className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm">
-            再試行
+            {t('common.retry')}
           </button>
         </div>
       </div>
     );
+  } else if (state === 'unconfigured') {
+    body = <SetupScreen onDone={() => setState('authenticated')} />;
+  } else if (state === 'anonymous') {
+    body = <LoginScreen onLogin={() => setState('authenticated')} />;
+  } else {
+    body = <App onLogout={() => setState('anonymous')} />;
   }
 
-  if (state === 'unconfigured') {
-    return <SetupScreen onDone={() => setState('authenticated')} />;
-  }
-
-  if (state === 'anonymous') {
-    return <LoginScreen onLogin={() => setState('authenticated')} />;
-  }
-
-  // authenticated
-  return <App onLogout={() => setState('anonymous')} />;
+  return <LocaleContext.Provider value={ctxValue}>{body}</LocaleContext.Provider>;
 }
 
 // ============================================================
 // 初回セットアップ画面
 // ============================================================
 function SetupScreen({ onDone }) {
+  const { t } = useT();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm]   = useState('');
   const [busy, setBusy] = useState(false);
@@ -2223,8 +2609,8 @@ function SetupScreen({ onDone }) {
 
   const submit = async () => {
     setError(null);
-    if (password.length < 4) { setError('パスワードは4文字以上必要です'); return; }
-    if (password !== confirm) { setError('確認用パスワードが一致しません'); return; }
+    if (password.length < 4) { setError(t('auth.password_min')); return; }
+    if (password !== confirm) { setError(t('auth.password_mismatch')); return; }
     setBusy(true);
     try {
       await api.authSetup(password);
@@ -2242,20 +2628,20 @@ function SetupScreen({ onDone }) {
           <div className="inline-flex w-12 h-12 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 items-center justify-center text-white mb-3">
             <IcClock size={24} />
           </div>
-          <h1 className="text-2xl font-bold">TimeTrackerへようこそ</h1>
-          <p className="text-sm text-slate-500 mt-2">初回セットアップ: 管理パスワードを設定してください</p>
+          <h1 className="text-2xl font-bold">{t('auth.welcome')}</h1>
+          <p className="text-sm text-slate-500 mt-2">{t('auth.setup_subtitle')}</p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-3">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">パスワード</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('auth.password')}</label>
             <input type="password" value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoFocus autoComplete="new-password"
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-rose-400 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">パスワード（確認）</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{t('auth.password_confirm')}</label>
             <input type="password" value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
@@ -2265,10 +2651,10 @@ function SetupScreen({ onDone }) {
           {error && <p className="text-sm text-rose-600">{error}</p>}
           <button onClick={submit} disabled={busy || !password}
             className="w-full px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg font-medium">
-            {busy ? '設定中...' : 'パスワードを設定してログイン'}
+            {busy ? t('auth.setup_busy') : t('auth.setup_submit')}
           </button>
           <p className="text-xs text-slate-400 text-center mt-2">
-            設定されたパスワードはbcryptでハッシュ化され、config.phpに保存されます。
+            {t('auth.setup_note')}
           </p>
         </div>
       </div>
@@ -2280,6 +2666,7 @@ function SetupScreen({ onDone }) {
 // ログイン画面
 // ============================================================
 function LoginScreen({ onLogin }) {
+  const { t } = useT();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -2309,7 +2696,7 @@ function LoginScreen({ onLogin }) {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-3">
-          <label className="block text-sm font-medium text-slate-700">パスワード</label>
+          <label className="block text-sm font-medium text-slate-700">{t('auth.password')}</label>
           <input type="password" value={password}
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
@@ -2318,7 +2705,7 @@ function LoginScreen({ onLogin }) {
           {error && <p className="text-sm text-rose-600">{error}</p>}
           <button onClick={submit} disabled={busy || !password}
             className="w-full px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-lg font-medium">
-            {busy ? 'ログイン中...' : 'ログイン'}
+            {busy ? t('auth.login_busy') : t('auth.login_submit')}
           </button>
         </div>
       </div>
