@@ -752,15 +752,15 @@ function ProjectPicker({ project, projects, onSelect, onNewProject, disabled, op
       </button>
       {open && !disabled && (<>
         <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-        <div className="absolute right-0 mt-1 w-64 bg-white border border-slate-200 rounded-lg shadow-lg z-20 max-h-80 overflow-auto">
+        <div className="absolute left-0 mt-1 w-64 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-lg shadow-lg z-20 max-h-80 overflow-auto">
           <button onClick={() => { onSelect(null); setOpen(false); }}
             className="w-full px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50">(プロジェクトなし)</button>
           {projects.map(p => (
             <button key={p.id} onClick={() => { onSelect(p); setOpen(false); }}
               className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50 flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: p.color }} />
-              <span className="flex-1 truncate">{p.name}</span>
-              {p.client && <span className="text-xs text-slate-400">{p.client}</span>}
+              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />
+              <span className="flex-1 truncate text-left">{p.name}</span>
+              {p.client && <span className="text-xs text-slate-400 flex-shrink-0">{p.client}</span>}
             </button>
           ))}
           <button onClick={() => { setOpen(false); onNewProject(); }}
